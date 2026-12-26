@@ -13,5 +13,8 @@ case "$1" in
     esac
     exit 0 ;;
 esac
-if [ -f "$PWD/.screen" ]; then cat "$PWD/.screen"; else echo "fake claude ready"; fi
+# a test or the demo can choose what the terminal shows
+screen="$HOME/.fake/screens/claude-${PWD##*/}"
+[ -f "$screen" ] || screen="$PWD/.screen"
+if [ -f "$screen" ]; then cat "$screen"; else echo "fake claude ready"; fi
 exec cat

@@ -25,8 +25,9 @@ export async function openPage(
   browser: Browser,
   base: string,
   viewport = { width: 1440, height: 900 },
+  timezoneId?: string,
 ): Promise<WatchedPage> {
-  const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport, timezoneId, reducedMotion: "reduce" });
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   const problems: string[] = [];

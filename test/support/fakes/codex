@@ -6,5 +6,7 @@ case "$1" in
   update) echo "codex is up to date"; exit 0 ;;
   app-server) exec bun "$HD_SUPPORT/fake-codex-app-server.ts" ;;
 esac
-if [ -f "$PWD/.screen" ]; then cat "$PWD/.screen"; else echo "fake codex ready"; fi
+screen="$HOME/.fake/screens/codex-${PWD##*/}"
+[ -f "$screen" ] || screen="$PWD/.screen"
+if [ -f "$screen" ]; then cat "$screen"; else echo "fake codex ready"; fi
 exec cat
