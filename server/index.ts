@@ -81,24 +81,24 @@ const server = Bun.serve<WsData>({
     const url = new URL(req.url);
     const { pathname } = url;
 
-    // ---- WebSocket: terminal attach ----
-    const wsMatch = pathname.match(/^\/ws\/session\/([^/]+)$/);
-    if (wsMatch) {
-      const sessionId = decodeURIComponent(wsMatch[1]);
-      if (!(await hasSession(sessionId))) return err("no such session", 404);
-      if (server.upgrade(req, { data: { sessionId } })) return undefined as unknown as Response;
-      return err("websocket upgrade failed", 400);
-    }
-
-    const chatMatch = pathname.match(/^\/ws\/chat\/([^/]+)$/);
-    if (chatMatch) {
-      const chatId = decodeURIComponent(chatMatch[1]);
-      if (!(await hasChatSession(chatId))) return err("no such chat session", 404);
-      if (server.upgrade(req, { data: { chatId } })) return undefined as unknown as Response;
-      return err("websocket upgrade failed", 400);
-    }
-
     try {
+      // ---- WebSocket: terminal attach ----
+      const wsMatch = pathname.match(/^\/ws\/session\/([^/]+)$/);
+      if (wsMatch) {
+        const sessionId = decodeURIComponent(wsMatch[1]);
+        if (!(await hasSession(sessionId))) return err("no such session", 404);
+        if (server.upgrade(req, { data: { sessionId } })) return undefined as unknown as Response;
+        return err("websocket upgrade failed", 400);
+      }
+
+      const chatMatch = pathname.match(/^\/ws\/chat\/([^/]+)$/);
+      if (chatMatch) {
+        const chatId = decodeURIComponent(chatMatch[1]);
+        if (!(await hasChatSession(chatId))) return err("no such chat session", 404);
+        if (server.upgrade(req, { data: { chatId } })) return undefined as unknown as Response;
+        return err("websocket upgrade failed", 400);
+      }
+
       for (const route of routes) {
         const res = await route(req, url);
         if (res) return res;
@@ -106,6 +106,7 @@ const server = Bun.serve<WsData>({
       if (pathname.startsWith("/api/") || pathname.startsWith("/ws/")) return err("not found", 404);
       return serveStatic(req, pathname);
     } catch (e) {
+      if (e instanceof URIError) return err("malformed URL", 400);
       console.error(`[${req.method} ${pathname}]`, e);
       return err(e instanceof Error ? e.message : "internal error", 500);
     }

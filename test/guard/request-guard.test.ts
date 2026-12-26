@@ -183,6 +183,15 @@ describe("WebSocket upgrades", () => {
     expect((await upgrade(port, "/ws/session/cc-nope--x")).status).toBe(404);
     expect((await upgrade(port, "/ws/chat/chat-nope")).status).toBe(404);
   });
+
+  test("a malformed escape in the path is a clean error", async () => {
+    for (const path of ["/ws/session/%E0%A4%A", "/ws/chat/%", "/api/projects/%/tree"]) {
+      const res = await upgrade(port, path);
+      // Bun's development error page would hand out the server's source
+      expect({ path, status: res.status, body: res.text })
+        .toEqual({ path, status: 400, body: JSON.stringify({ error: "malformed URL" }) });
+    }
+  });
 });
 
 describe("tailnet", () => {
