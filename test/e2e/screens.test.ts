@@ -102,6 +102,24 @@ test("switching Codex to ChatGPT login rewrites config.toml", async () => {
   expect(box.read(".codex/config.toml")).toBe('# mine\n# model_provider = "acme"\n');
 });
 
+test("the Codex card admits when it cannot tell, and says why it will not switch", async () => {
+  box.write(".codex/config.toml", "[broken\n");
+  const page = await open();
+  await page.getByText("the billing mode is unknown").waitFor();
+  expect(await page.locator(".harness-card .je-mode.on").count()).toBe(0);
+
+  box.write(".codex/config.toml", '# model_provider = "a"\n# model_provider = "b"\n');
+  await page.reload();
+  await page.getByText("signed in with ChatGPT").waitFor();
+  await page.getByRole("button", { name: "API key" }).click();
+  await page.getByText("several providers are commented out").waitFor();
+  expect(box.read(".codex/config.toml")).toBe('# model_provider = "a"\n# model_provider = "b"\n');
+  // the refusal is a 409, which the browser logs; anything else is a problem
+  await until(() => view.problems.length > 0, "the console to report the 409");
+  expect(view.problems).toEqual([expect.stringContaining("409")]);
+  view.problems.length = 0;
+});
+
 test("skills and config show what is on disk", async () => {
   const page = await open("#/skills");
   await page.getByText("Tidies the imports").first().waitFor();
