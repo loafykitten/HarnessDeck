@@ -64,6 +64,29 @@ bun start       # serves on http://localhost:4553
 
 For run-at-login, install a launchd LaunchAgent pointing at `bun server/index.ts` (this repo uses `com.caffeineplz.harness-deck` with `RunAtLoad` + `KeepAlive`).
 
+## Tests
+
+```bash
+bun install && (cd web && bun install)
+bunx playwright-core install chromium   # once, for the browser tests
+bun run check                           # types
+bun run test                            # everything; `bun run test guard` filters
+```
+
+Needs `tmux` (or `HD_TEST_TMUX=/path/to/tmux`). Use `bun run test`, not `bun test`: it starts the suite with a throwaway `HOME`, and every server under test gets its own temporary home, fake `claude`/`codex`/`ccusage`/Keychain commands, a private tmux socket and a fake internet. A request to anything that isn't faked fails the run, so your files, sessions and accounts are never touched and nothing is billed.
+
+| Folder | Covers |
+|--------|--------|
+| `test/guard` | loopback binding, `Host`/`Origin` checks, tailnet names, WebSocket upgrades, over real sockets |
+| `test/paths` | project files, static files, skill editor and installer, image uploads |
+| `test/sessions` | terminal sessions on real tmux, restarts, chat, git worktrees |
+| `test/parsing` | usage windows, token and cost totals, transcript and rollout parsing, config editing, feeds |
+| `test/web`, `test/e2e` | frontend logic, and the main screens in headless Chromium |
+
+## Demo mode
+
+`bun run demo` serves the app at `http://127.0.0.1:4599` over invented projects, sessions and usage numbers, in the same sandbox as the tests, for screenshots or showing it around. `bun run demo:screenshots` rewrites [`docs/screenshots/demo/`](docs/screenshots/demo/). Chat works with Codex only in demo mode.
+
 ## A note on security
 
 This app can start terminal sessions that run real commands, so it binds to **127.0.0.1 only** and has no authentication — it is meant for a single-user machine and must never be exposed to a network. (Optional Tailscale Serve support exists for reaching it from your own devices over your tailnet.)
