@@ -24,19 +24,25 @@ test.each([
     { cwd: REPO, env: { ...box.env, TMPDIR: process.env.HD_TMP_BASE!, HD_TMP_BASE: process.env.HD_TMP_BASE! },
       stdout: "inherit", stderr: "inherit" },
   );
+  let made: { root: string; self: number; server: number; tmux: number } | undefined;
   try {
-    const made = JSON.parse(await until(() => existsSync(report) ? readFileSync(report, "utf8") : "",
-      "the fixture", 20_000)) as { root: string; server: number; tmux: number };
+    made = JSON.parse(await until(() => existsSync(report) ? readFileSync(report, "utf8") : "",
+      "the fixture", 20_000)) as NonNullable<typeof made>;
     expect([alive(made.server), alive(made.tmux), existsSync(made.root)]).toEqual([true, true, true]);
 
     child.kill(signal);
     expect(await child.exited).toBe(code);
-    await until(() => !alive(made.server) && !alive(made.tmux), "its processes to stop");
+    const { server, tmux } = made;
+    await until(() => !alive(server) && !alive(tmux), "its processes to stop");
     expect(existsSync(made.root)).toBe(false);
     // the runner's folder of sandboxes goes too
     if (fixture === "run-fixture.ts") expect(existsSync(dirname(made.root))).toBe(false);
   } finally {
     child.kill("SIGKILL");
+    // if the cleanup under test failed, don't leave its processes running
+    for (const pid of made ? [made.self, made.server, made.tmux] : []) {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
     await box.destroy();
   }
 }, 40_000);
