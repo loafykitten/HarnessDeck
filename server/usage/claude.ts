@@ -4,6 +4,8 @@ import { ttlCache } from "../cache";
 import { CLAUDE_HOME, LEGACY_STATE_DIR, STATE_DIR } from "../paths";
 import { run } from "../proc";
 import { readJson, serialQueue, writeJsonAtomic } from "../store";
+import { localYmd, nextRenewal, renewalFromDay } from "./dates";
+import { claudeMonth, type MonthUsage } from "./month";
 
 const CREDS_PATH = join(CLAUDE_HOME, ".credentials.json");
 const DISK_CACHE = join(STATE_DIR, "usage-cache.json");
@@ -139,36 +141,6 @@ interface OAuthUsage {
 }
 
 const profileCache: { at: number; data: Profile | null } = { at: 0, data: null };
-
-/** `day` of the given month (which may overflow into the next year), clamped
-    to the month's last day: the 31st renews on Feb 28, not Mar 3. */
-function inMonth(year: number, month: number, day: number, hours = 0, minutes = 0): Date {
-  return new Date(year, month, Math.min(day, new Date(year, month + 1, 0).getDate()), hours, minutes);
-}
-
-/** Next monthly anniversary of the subscription start date. Assumes monthly
-    billing (annual plans will show the monthly anniversary instead). */
-function nextRenewal(createdIso: string): string {
-  const created = new Date(createdIso);
-  const now = new Date();
-  const anniversary = (month: number) =>
-    inMonth(now.getFullYear(), month, created.getDate(), created.getHours(), created.getMinutes());
-  let next = anniversary(now.getMonth());
-  if (next.getTime() <= now.getTime()) next = anniversary(now.getMonth() + 1);
-  return next.toISOString();
-}
-
-/** Next/previous occurrence of a configured renewal day-of-month. */
-function renewalFromDay(day: number, direction: "next" | "prev"): Date {
-  const now = new Date();
-  let d = inMonth(now.getFullYear(), now.getMonth(), day);
-  if (direction === "next" && d.getTime() <= now.getTime()) {
-    d = inMonth(now.getFullYear(), now.getMonth() + 1, day);
-  } else if (direction === "prev" && d.getTime() > now.getTime()) {
-    d = inMonth(now.getFullYear(), now.getMonth() - 1, day);
-  }
-  return d;
-}
 
 export function invalidateClaudeMonthCache() {
   monthCache.invalidate();
@@ -318,33 +290,10 @@ async function computeLimitsRaw(): Promise<Limits> {
   return data;
 }
 
-export interface MonthUsage {
-  month: string;
-  since: string | null; // billing-cycle start when renewalDay is configured
-  totalTokens: number;
-  costUSD: number; // API-equivalent, Claude models only
-  models: { model: string; tokens: number; costUSD: number }[];
-  days: { date: string; tokens: number; costUSD: number }[]; // zero-filled, window start → today
-}
+export type { MonthUsage } from "./month";
 
 // 60s: short enough that the dashboard visibly ticks while sessions run
 const monthCache = ttlCache(60_000, computeMonth, { staleOnError: true });
-
-/** Sum Claude-model tokens/cost from a list of ccusage entries. */
-function sumClaudeModels(entries: any[]) {
-  const byModel = new Map<string, { tokens: number; costUSD: number }>();
-  for (const entry of entries) {
-    for (const m of entry.modelBreakdowns ?? []) {
-      if (!String(m.modelName).startsWith("claude")) continue;
-      const cur = byModel.get(m.modelName) ?? { tokens: 0, costUSD: 0 };
-      cur.tokens += (m.inputTokens ?? 0) + (m.outputTokens ?? 0) +
-                    (m.cacheCreationTokens ?? 0) + (m.cacheReadTokens ?? 0);
-      cur.costUSD += m.cost ?? 0;
-      byModel.set(m.modelName, cur);
-    }
-  }
-  return [...byModel.entries()].map(([model, v]) => ({ model, ...v }));
-}
 
 /** ccusage runs unpinned via bunx, so a registry stall or a wedged parse
     can hang it — and the in-flight promise every /api/usage request joins
@@ -376,9 +325,6 @@ export async function ccusageJson(args: string[]): Promise<any> {
   }
 }
 
-export const localYmd = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
 export function getMonth(): Promise<MonthUsage> {
   return monthCache.get();
 }
@@ -391,28 +337,5 @@ async function computeMonth(): Promise<MonthUsage> {
     ? renewalFromDay(cfg.renewalDay, "prev")
     : new Date(now.getFullYear(), now.getMonth(), 1);
   const res = await ccusageJson(["claude", "daily", "--since", localYmd(start).replaceAll("-", ""), "--json"]);
-  const entries: any[] = res.daily ?? [];
-
-  // per-day Claude-only series, zero-filled so the chart shows quiet days too
-  const byDay = new Map(entries.map(e => [String(e.period), sumClaudeModels([e])]));
-  const days: MonthUsage["days"] = [];
-  for (let d = new Date(start); d.getTime() <= now.getTime(); d.setDate(d.getDate() + 1)) {
-    const dayModels = byDay.get(localYmd(d)) ?? [];
-    days.push({
-      date: localYmd(d),
-      tokens: dayModels.reduce((a, m) => a + m.tokens, 0),
-      costUSD: dayModels.reduce((a, m) => a + m.costUSD, 0),
-    });
-  }
-
-  const models = sumClaudeModels(entries);
-  const data: MonthUsage = {
-    month: new Date().toISOString().slice(0, 7),
-    since: cfg.renewalDay ? start.toISOString() : null,
-    totalTokens: models.reduce((a, m) => a + m.tokens, 0),
-    costUSD: models.reduce((a, m) => a + m.costUSD, 0),
-    models,
-    days,
-  };
-  return data;
+  return claudeMonth(res.daily ?? [], start, now, !!cfg.renewalDay);
 }

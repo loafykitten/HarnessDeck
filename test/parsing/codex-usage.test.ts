@@ -1,5 +1,6 @@
 /** Codex has no usage API: limits come from its session rollout files, spend
     from ccusage, the plan from the login token. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { describe, expect, test } from "bun:test";
 import { utimesSync } from "node:fs";
 import { join } from "node:path";
@@ -85,20 +86,15 @@ describe("this month", () => {
         .toEqual({ oauth: { tokens: 1000, costUSD: 2 }, api: { tokens: 307, costUSD: 1 } });
     }));
 
-  test("totals days and models from either ccusage output shape", () =>
+  test("asks ccusage for the month and serves its totals", () =>
     withBox(box => box.write(".fake/ccusage-codex-daily.json", JSON.stringify({ daily: [
       { date: "2000-01-01", totalTokens: 5_000_000, costUSD: 100 },
-      { date: thisMonth(1), totalTokens: 150, costUSD: 0.5, models: { "gpt-a": { totalTokens: 150 } } },
-      { date: thisMonth(new Date().getUTCDate()), totalTokens: 10, totalCost: 0.1, modelBreakdowns: [
-        { modelName: "gpt-a", inputTokens: 4, outputTokens: 3, cacheCreationTokens: 2, cacheReadTokens: 1 },
-      ] },
+      { date: thisMonth(new Date().getUTCDate()), totalTokens: 150, costUSD: 0.5,
+        models: { "gpt-a": { totalTokens: 150 } } },
     ] })), async server => {
       const { month } = (await usage(server)).codex;
-      // when today is the 1st, the two entries share a day and the later wins
-      const sameDay = new Date().getUTCDate() === 1;
-      expect(month!.totalTokens).toBe(sameDay ? 10 : 160);
-      expect(month!.costUSD).toBeCloseTo(sameDay ? 0.1 : 0.6);
-      expect(month!.models).toEqual([{ model: "gpt-a", tokens: 160, costUSD: 0 }]);
+      expect(month).toMatchObject({ totalTokens: 150, costUSD: 0.5 });
+      expect(month!.models).toEqual([{ model: "gpt-a", tokens: 150, costUSD: 0 }]);
     }));
 });
 

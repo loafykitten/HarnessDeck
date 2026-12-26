@@ -1,5 +1,6 @@
 /** Claude's usage windows and token totals, from the OAuth endpoints and
     ccusage (both faked at the process/network boundary). */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { describe, expect, test } from "bun:test";
 import type { Sandbox } from "../support/sandbox";
 import { reply } from "../support/internet";
@@ -60,12 +61,29 @@ test("a window the API does not report is unknown, not zero", () =>
 test("the configured renewal day wins over the API's subscription date", () =>
   withBox(box => {
     signedIn(box);
+    box.route(PROFILE_URL, reply({
+      account: { has_claude_max: true },
+      organization: { subscription_created_at: "2026-01-03T12:00:00Z" },
+    }));
     box.write(".config/harnessdeck/config.json", JSON.stringify({ renewalDay: 15 }));
   }, async server => {
     const renews = new Date((await usage(server)).limits!.plan.renewsAt!);
     expect(renews.getUTCDate()).toBe(15);
     expect(renews.getTime()).toBeGreaterThan(Date.now());
     expect(renews.getTime() - Date.now()).toBeLessThanOrEqual(31 * 86400_000);
+  }));
+
+test("without a configured day, renews on the subscription's day of the month", () =>
+  withBox(box => {
+    signedIn(box);
+    box.route(PROFILE_URL, reply({
+      account: { has_claude_pro: true },
+      organization: { subscription_created_at: "2026-01-03T12:00:00Z" },
+    }));
+  }, async server => {
+    const renews = new Date((await usage(server)).limits!.plan.renewsAt!);
+    expect([renews.getUTCDate(), renews.getUTCHours()]).toEqual([3, 12]);
+    expect(renews.getTime()).toBeGreaterThan(Date.now());
   }));
 
 test.if(process.platform === "darwin")("uses whichever token store has the later expiry", () =>
@@ -116,29 +134,19 @@ describe("monthly totals", () => {
   const model = (modelName: string, inputTokens: number, outputTokens: number, cache: number, cost: number) =>
     ({ modelName, inputTokens, outputTokens, cacheCreationTokens: cache, cacheReadTokens: cache * 10, cost });
 
-  test("counts every kind of token, for Claude models only, one entry per day", () =>
+  // the arithmetic is checked on fixed dates in month-totals.test.ts; this is
+  // the wiring, with entries only on today so it holds on any day of the month
+  test("asks ccusage for this month and serves the sums", () =>
     withBox(box => box.write(".fake/ccusage-claude-daily.json", JSON.stringify({ daily: [
-      { period: thisMonth(1), modelBreakdowns: [
-        model("claude-opus", 100, 20, 3, 1.25),
-        model("gpt-something", 1_000_000, 1, 1, 500),
-      ] },
       { period: thisMonth(new Date().getUTCDate()), modelBreakdowns: [
-        model("claude-opus", 1, 1, 0, 0.5), model("claude-sonnet", 10, 0, 0, 0.25),
+        model("claude-opus", 100, 20, 3, 1.25), model("gpt-something", 1_000_000, 1, 1, 500),
       ] },
     ] })), async (server, box) => {
       const { month } = await usage(server);
       const today = new Date().getUTCDate();
-      const firstDay = 100 + 20 + 3 + 30;
-      expect(month!.totalTokens).toBe(firstDay + 2 + 10);
-      expect(month!.costUSD).toBeCloseTo(2);
-      expect(month!.since).toBeNull();
-      expect(month!.models).toEqual([
-        { model: "claude-opus", tokens: firstDay + 2, costUSD: 1.75 },
-        { model: "claude-sonnet", tokens: 10, costUSD: 0.25 },
-      ]);
-      // quiet days are present as zeros, so the chart has no gaps
+      expect(month).toMatchObject({ totalTokens: 153, costUSD: 1.25, since: null });
       expect(month!.days.map(d => d.date)).toEqual(Array.from({ length: today }, (_, i) => thisMonth(i + 1)));
-      expect(month!.days.reduce((sum, d) => sum + d.tokens, 0)).toBe(month!.totalTokens);
+      expect(month!.days.at(-1)).toMatchObject({ tokens: 153, costUSD: 1.25 });
       expect(box.calls("bunx").map(c => c.args))
         .toContain(`ccusage claude daily --since ${thisMonth(1).replaceAll("-", "")} --json`);
     }));
