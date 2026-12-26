@@ -140,6 +140,19 @@ describe("from a zip", () => {
     expect(links(join(skills, "s"))).toEqual([]);
   });
 
+  test("a link through one that climbs out and back is removed with it", async () => {
+    // "hop" resolves inside today but not once moved, so it goes; the links
+    // through it looked fine until it did, whichever order they were read in
+    const through = ["a", "b", "c", "x", "y", "z"];
+    const res = await installZip([
+      { name: "s/SKILL.md", content: manifest("s") },
+      { name: "s/hop", linkTo: "../s/SKILL.md" },
+      ...through.map(name => ({ name: `s/${name}`, linkTo: "hop" })),
+    ]);
+    expect(res.body.installed).toEqual(["s"]);
+    expect(links(join(skills, "s"))).toEqual([]);
+  });
+
   test("a path running through a file is a dead link, wherever its text ends up", async () => {
     const res = await installZip([
       { name: "s/SKILL.md", content: manifest("s") },

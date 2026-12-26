@@ -96,21 +96,21 @@ describe("into a chat", () => {
     expect((await toChat(new Uint8Array(5 * MB + 1))).status).toBe(413);
   });
 
-  test("a refused upload does not leave the connection stuck for the next request", async () => {
-    // the browser reuses one connection; unfixed, the request after a refusal
-    // on it is never answered
+  test("a refused upload is read to the end before it is answered", async () => {
+    // the browser reuses its connection, and Bun wedges one whose request body
+    // was left unread. Answering early is what leaves it unread, and unlike the
+    // hang itself, which only shows some of the time, it can be seen every time
     const tooBig = new Uint8Array(6 * MB);
     const connection = keepAlive(server.port);
     try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        for (const [path, type, status] of [
-          [`/api/chat/sessions/${chat}/image`, "image/png", 413],
-          [`/api/chat/sessions/${chat}/image`, "text/plain", 415],
-          ["/api/sessions/cc-nope--x/image", "image/png", 404],
-        ] as const) {
-          expect(await connection.send("POST", path, type, tooBig)).toBe(status);
-          expect(await connection.send("GET", "/api/harnesses")).toBe(200);
-        }
+      for (const [path, type, status] of [
+        [`/api/chat/sessions/${chat}/image`, "image/png", 413],
+        [`/api/chat/sessions/${chat}/image`, "text/plain", 415],
+        ["/api/sessions/cc-nope--x/image", "image/png", 404],
+      ] as const) {
+        expect({ path, type, ...await connection.upload(path, type, tooBig) })
+          .toEqual({ path, type, answeredEarly: false, status });
+        expect(await connection.get("/api/harnesses")).toBe(200);
       }
     } finally {
       connection.close();

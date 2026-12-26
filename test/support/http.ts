@@ -89,14 +89,26 @@ export function keepAlive(port: number) {
       await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 100); });
     }
   };
+  const write = (method: string, path: string, type?: string, length?: number) => {
+    const headers = [`Host: localhost:${port}`];
+    if (type) headers.push(`Content-Type: ${type}`);
+    if (length !== undefined) headers.push(`Content-Length: ${length}`);
+    socket.write(`${method} ${path} HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`);
+  };
   return {
-    async send(method: string, path: string, type?: string, body?: Uint8Array): Promise<number> {
-      const headers = [`Host: localhost:${port}`];
-      if (type) headers.push(`Content-Type: ${type}`);
-      if (body) headers.push(`Content-Length: ${body.length}`);
-      socket.write(`${method} ${path} HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`);
-      if (body) socket.write(body);
+    async get(path: string): Promise<number> {
+      write("GET", path);
       return response();
+    },
+    /** POSTs half the body, gives the server a moment to answer too soon, then
+        sends the rest. */
+    async upload(path: string, type: string, body: Uint8Array) {
+      write("POST", path, type, body.length);
+      socket.write(body.subarray(0, body.length / 2));
+      await Bun.sleep(250);
+      const answeredEarly = data.length > 0;
+      socket.write(body.subarray(body.length / 2));
+      return { answeredEarly, status: await response() };
     },
     close: () => socket.destroy(),
   };

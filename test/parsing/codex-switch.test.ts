@@ -156,6 +156,15 @@ describe("who gets billed", () => {
     expect(refusal(config, "api")).toContain("no commented model_provider line");
   });
 
+  test("a commented line that would swallow other settings is not restored", () => {
+    // uncommented, this opens a string that eats the next line
+    const trap = '# model_provider = """\nmodel = "m"\n# """\n';
+    expect(refusal(trap, "api")).toContain("no commented model_provider line");
+    expect(inspectCodexConfig(trap)).toEqual({ mode: "oauth", providerName: null });
+    const on = switched(`# model_provider = "acme"\n${trap}`, "api");
+    expect(read(on)).toEqual({ model_provider: "acme", model: "m" });
+  });
+
   test.each([
     ["duplicate keys", '"model_provider" = "a"\nmodel_provider = "b"\n'],
     ["a duplicate table", "[a]\n[a]\n"],
