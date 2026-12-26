@@ -10,13 +10,14 @@ export type CodexMode = "api" | "oauth";
 
 type Table = Record<string, unknown>;
 
-const KEY = `(?:model_provider|"model_provider"|'model_provider')`;
-const ACTIVE = new RegExp(`^[ \\t]*${KEY}[ \\t]*=`);
-const COMMENTED = new RegExp(`^[ \\t]*#[ \\t]*${KEY}[ \\t]*=`);
+/** Codex's own provider. Naming it is the same as naming none: how Codex is
+    logged in decides who pays. */
+const BUILT_IN = "openai";
+const COMMENT = /^[ \t]*#/;
 /** Added when other commented-out providers exist, so switching back restores
     the one that was in use. Only ever on one line at a time. */
 const MARKER = " # harnessdeck: was active";
-const MARKERS = /(?:[ \t]*# harnessdeck: was active)+(?=[ \t]*\r?$)/;
+const MARKERS = /(?: # harnessdeck: was active)+(?=[ \t]*\r?$)/;
 
 const addMarker = (line: string) => line.replace(/\r?$/, end => MARKER + end);
 const stripMarker = (line: string) => line.replace(MARKERS, "");
@@ -52,16 +53,23 @@ function withProvider(config: Table, id: string | undefined): Table {
 const same = (a: Table | null, b: Table) => a !== null && Bun.deepEquals(a, b, true);
 
 /** What Codex will actually use: the active profile's provider wins over the
-    top-level one. */
-function effective(config: Table): { id: string | undefined; profile: string | null } {
+    top-level one. `id` is undefined for the built-in one, `builtIn` says the
+    file names it outright. */
+function effective(config: Table): { id: string | undefined; profile: string | null; builtIn: boolean } {
   const profile = own(config, "profile");
   const override = typeof profile === "string"
     ? own(own(own(config, "profiles"), profile), "model_provider")
     : undefined;
   const id = override ?? own(config, "model_provider");
   if (id !== undefined && typeof id !== "string") throw new Error("model_provider in config.toml is not a string");
-  return { id, profile: override === undefined ? null : profile as string };
+  const builtIn = id === BUILT_IN;
+  return { id: builtIn ? undefined : id, profile: override === undefined ? null : profile as string, builtIn };
 }
+
+/** With no provider of its own to use, Codex is on its login, which this
+    setting keeps to an API key. */
+const apiKeyOnly = (config: Table) => own(config, "forced_login_method") === "api";
+const API_KEY_ONLY = 'forced_login_method = "api" in config.toml keeps Codex on an API key';
 
 function providerName(config: Table, id: string): string {
   const name = own(own(own(config, "model_providers"), id), "name");
@@ -78,10 +86,10 @@ interface Commented {
     change nothing else. `config` must have no top-level provider. */
 function commentedProviders(lines: string[], config: Table): Commented[] {
   return lines.flatMap((line, index) => {
-    if (!COMMENTED.test(line)) return [];
+    if (!COMMENT.test(line)) return [];
     const restored = uncomment(stripMarker(line));
     const id = setting(restored);
-    if (typeof id !== "string" || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
+    if (typeof id !== "string" || id === BUILT_IN || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
     return [{ index, id, marked: MARKERS.test(line) }];
   });
 }
@@ -116,8 +124,10 @@ function load(text: string): { bom: string; lines: string[]; config: Table } {
     Throws when the file cannot be understood. */
 export function inspectCodexConfig(text: string): { mode: CodexMode; providerName: string | null } {
   const { lines, config } = load(text);
-  const { id } = effective(config);
+  const { id, builtIn } = effective(config);
   if (id !== undefined) return { mode: "api", providerName: providerName(config, id) };
+  if (apiKeyOnly(config)) throw new Error(API_KEY_ONLY);
+  if (builtIn) return { mode: "oauth", providerName: null };
   const target = restorable(commentedProviders(lines, config));
   return { mode: "oauth", providerName: "error" in target ? null : providerName(config, target.id) };
 }
@@ -126,8 +136,10 @@ export function inspectCodexConfig(text: string): { mode: CodexMode; providerNam
     uncommented (plus this app's own marker comments), everything else as it was. */
 export function switchCodexMode(text: string, mode: CodexMode): { text: string } | { error: string } {
   const { bom, lines, config } = load(text);
-  const { id, profile } = effective(config);
+  const { id, profile, builtIn } = effective(config);
+  if (mode === "oauth" && apiKeyOnly(config)) return { error: `${API_KEY_ONLY}; change it by hand` };
   if ((mode === "api") === (id !== undefined)) return { text }; // already
+  if (builtIn) return { error: `config.toml sets model_provider to Codex's own "${BUILT_IN}"; change it by hand` };
 
   const next = [...lines];
   let expected: Table;
@@ -137,7 +149,7 @@ export function switchCodexMode(text: string, mode: CodexMode): { text: string }
     }
     expected = withProvider(config, undefined);
     const targets = lines.flatMap((line, index) =>
-      ACTIVE.test(line) && setting(line) === id && same(tryRead(lines.with(index, commentOut(line))), expected)
+      setting(line) === id && same(tryRead(lines.with(index, commentOut(line))), expected)
         ? [index]
         : []);
     if (targets.length !== 1) {

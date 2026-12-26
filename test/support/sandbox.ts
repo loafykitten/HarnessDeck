@@ -2,7 +2,7 @@
     tmux socket and a fake internet. Tests and demo mode both run the real
     server inside one. It is not an OS sandbox: it works by handing the server
     nothing that points at the user's files, sessions or accounts. */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -108,6 +108,9 @@ export interface SandboxOptions {
 }
 
 export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox> {
+  // requests to the servers started here go straight to them, past any proxy
+  // the caller's shell has set
+  process.env.NO_PROXY = process.env.no_proxy = "127.0.0.1,localhost";
   const tmux = realTmux();
   const base = opts.base ?? process.env.HD_TMP_BASE ?? tmpdir();
   // realpath: macOS's /var is a symlink, and the app compares real paths
@@ -210,9 +213,15 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
       or through a link. */
   const inside = (path: string) => {
     const full = resolve(home, path);
+    // the link itself, not what it points to: a dangling one still leads outside
+    const present = (at: string) => lstatSync(at, { throwIfNoEntry: false }) !== undefined;
     let existing = full;
-    while (!existsSync(existing)) existing = dirname(existing);
-    for (const candidate of [full, realpathSync(existing)]) {
+    while (!present(existing)) existing = dirname(existing);
+    let real = "";
+    try {
+      real = realpathSync(existing);
+    } catch { /* leads nowhere: refused below */ }
+    for (const candidate of [full, real]) {
       if (candidate !== root && !candidate.startsWith(root + sep)) {
         throw new Error(`refusing to write outside the sandbox: ${path}`);
       }

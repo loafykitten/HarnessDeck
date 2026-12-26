@@ -42,7 +42,11 @@ export async function setCodexMode(mode: CodexMode):
     if (text === null) return { error: `cannot read ${CONFIG_TOML}` };
     const result = switchCodexMode(text, mode);
     if ("error" in result) return result;
-    if (result.text !== text) await Bun.write(CONFIG_TOML, result.text);
+    if (result.text !== text) {
+      // Codex and the settings editor write this file too
+      if (await readConfig() !== text) return { error: "config.toml just changed; try again" };
+      await Bun.write(CONFIG_TOML, result.text);
+    }
     return { mode, configText: result.text };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };

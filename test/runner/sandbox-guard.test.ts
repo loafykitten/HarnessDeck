@@ -3,7 +3,7 @@
     cannot call out. */
 import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSandbox, REPO, type Sandbox, type ServerProcess } from "../support/sandbox";
@@ -73,10 +73,35 @@ test("the sandbox refuses to write outside itself", () => {
   const target = join(outside, "sentinel");
   writeFileSync(target, "untouched");
   symlinkSync(outside, join(box.home, "way-out"));
-  for (const path of [target, join("way-out", "sentinel"), join("way-out", "new", "file"), "../../escaped"]) {
+  symlinkSync(join(outside, "not-yet"), join(box.home, "dangling"));
+  for (const path of [target, join("way-out", "sentinel"), join("way-out", "new", "file"), "dangling", "../../escaped"]) {
     expect(() => box.write(path, "OWNED")).toThrow("outside the sandbox");
   }
   expect(readFileSync(target, "utf8")).toBe("untouched");
+  expect(existsSync(join(outside, "not-yet"))).toBe(false);
+});
+
+test("requests to a sandbox's server skip the caller's proxy", async () => {
+  let proxied = 0;
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => { proxied++; return new Response("[]"); } });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("direct") });
+  const script = join(outside, "request.ts");
+  writeFileSync(script, `
+    import { createSandbox } from ${JSON.stringify(join(REPO, "test", "support", "sandbox"))};
+    const box = await createSandbox();
+    console.log(await fetch("http://127.0.0.1:${server.port}/").then(res => res.text()));
+    await box.destroy();`);
+  try {
+    const url = `http://127.0.0.1:${proxy.port}`;
+    const { NO_PROXY: _, no_proxy: __, ...env } = process.env;
+    const child = Bun.spawn([process.execPath, "--no-env-file", script],
+      { env: { ...env, HTTP_PROXY: url, http_proxy: url }, stdout: "pipe", stderr: "inherit" });
+    expect((await new Response(child.stdout).text()).trim()).toBe("direct");
+    expect(proxied).toBe(0);
+  } finally {
+    proxy.stop(true);
+    server.stop(true);
+  }
 });
 
 test("a .env where the server starts cannot point it outside", async () => {

@@ -122,7 +122,8 @@ describe("from a zip", () => {
     // Some unzips refuse such links outright, others create them for the
     // installer to strip. Either way this archive really was processed.
     expect(res.body.skipped ?? []).toEqual([]);
-    expect(res.body.installed ?? res.body.error).toBeDefined();
+    if (res.body.error === undefined) expect(res.body.installed).toEqual(["s"]);
+    else expect(res.body.error).toBe("unzip failed");
     expect(existsSync(join(skills, "s")) ? links(join(skills, "s")) : []).toEqual([]);
   });
 

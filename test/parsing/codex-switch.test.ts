@@ -42,6 +42,8 @@ describe("switches and restores", () => {
     ["a plain line", 'model_provider = "acme"\n'],
     ["a double-quoted key", '"model_provider" = "acme"\n'],
     ["a single-quoted key and value", "'model_provider'='acme'\n"],
+    ["an escaped key", '"model\\u005fprovider" = "acme"\n'],
+    ["spaces at the end, beside another provider", '# model_provider = "other"\nmodel_provider = "acme"  \n'],
     ["indentation and a comment", '  model_provider = "acme"   # billed to the team\n'],
     ["a one-line multi-line string", 'model_provider = """acme"""\n'],
     ["Windows line endings", 'model = "m"\r\nmodel_provider = "acme"\r\n'],
@@ -140,7 +142,6 @@ describe("who gets billed", () => {
   test.each([
     ["a multi-line string", 'model_provider = """\nacme"""\n'],
     ["a multi-line literal string", "model_provider = '''\nacme'''\n"],
-    ["an escaped key", '"model\\u005fprovider" = "acme"\n'],
   ])("refuses to comment out %s, and still reports it", (_, config) => {
     expect(inspectCodexConfig(config).mode).toBe("api");
     expect(refusal(config, "oauth")).toContain("edit config.toml by hand");
@@ -154,6 +155,30 @@ describe("who gets billed", () => {
     ["the commented value is not a string", "# model_provider = 3\n"],
   ])("has nothing to restore when %s", (_, config) => {
     expect(refusal(config, "api")).toContain("no commented model_provider line");
+  });
+
+  test("an escaped key is as good a candidate as a plain one", () => {
+    const escaped = '# "model\\u005fprovider" = "work"';
+    const other = '# model_provider = "personal"\n';
+    expect(provider(switched(`${escaped} ${MARK}\n${other}`, "api"))).toBe("work");
+    expect(refusal(`${escaped}\n${other}`, "api")).toContain("several providers");
+  });
+
+  test("Codex's own provider is not an API key's", () => {
+    const config = 'model_provider = "openai"\n';
+    expect(inspectCodexConfig(config)).toEqual({ mode: "oauth", providerName: null });
+    expect(switched(config, "oauth")).toBe(config);
+    expect(refusal(config, "api")).toContain("by hand");
+    const profile = 'profile = "p"\n# model_provider = "acme"\n[profiles.p]\nmodel_provider = "openai"\n';
+    expect(inspectCodexConfig(profile)).toEqual({ mode: "oauth", providerName: null });
+    expect(refusal(profile, "api")).toContain("by hand");
+    expect(refusal('# model_provider = "openai"\n', "api")).toContain("no commented model_provider line");
+  });
+
+  test("does not promise the ChatGPT login when the config rules it out", () => {
+    const config = 'forced_login_method = "api"\n';
+    expect(() => inspectCodexConfig(config)).toThrow("keeps Codex on an API key");
+    expect(refusal(`${config}model_provider = "acme"\n`, "oauth")).toContain("keeps Codex on an API key");
   });
 
   test("a commented line that would swallow other settings is not restored", () => {

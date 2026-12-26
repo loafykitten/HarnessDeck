@@ -138,6 +138,19 @@ test("the theme is remembered", async () => {
   expect(await theme()).toBe("aero");
 });
 
+test("a redirect to somewhere else does not go unnoticed", async () => {
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("no") });
+  const first = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.redirect(`http://127.0.0.1:${other.port}/`) });
+  try {
+    const { page, problems } = await openPage(browser, `http://127.0.0.1:${first.port}`);
+    expect(problems.join("\n")).toContain(`redirected to: http://127.0.0.1:${other.port}/`);
+    await page.context().close();
+  } finally {
+    first.stop(true);
+    other.stop(true);
+  }
+});
+
 test("a page cannot reach anything but the server under test", async () => {
   let hits = 0;
   const other = Bun.serve({

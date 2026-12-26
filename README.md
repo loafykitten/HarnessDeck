@@ -77,7 +77,7 @@ Needs `tmux` (or `HD_TEST_TMUX=/path/to/tmux`). Use `bun run test`, not `bun tes
 
 What that enforces, and what it doesn't:
 
-- The server's `fetch` calls are answered by the fake internet or refused before connecting, loopback included (except ports a test opened itself). Claude chats are pointed at the fake `claude`, not the program bundled with the Agent SDK. The test browser's HTTP and WebSocket requests are blocked unless they go to the server under test.
+- The server's `fetch` calls are answered by the fake internet or refused before connecting, loopback included (except ports a test opened itself). Claude chats are pointed at the fake `claude`, not the program bundled with the Agent SDK. The test browser's HTTP and WebSocket requests are blocked unless they go to the server under test; if that server redirected one elsewhere, the browser would follow and the test would fail.
 - Other programs the server starts, such as `git`, get a proxy that records and refuses, which stops anything that honours proxy settings from leaving the machine; their loopback connections are not restricted. This is not an OS sandbox: it keeps tests away from your files, sessions and accounts by never pointing anything at them, not by making them unreachable.
 - Interrupting a run clears its sandboxes and tmux servers (`kill -9` can't be caught). Runs from the same checkout take turns, because they share `web/dist`.
 

@@ -37,6 +37,8 @@ describe("Claude", () => {
   test("on the first of the month there is one day", () => {
     const month = claudeMonth(entries.slice(0, 1), day(2031, 1, 1), new Date(2031, 0, 1, 23), false);
     expect(month.days.map(d => d.date)).toEqual(["2031-01-01"]);
+    // last year's entry is on no day shown, so it is in no total either
+    expect(month).toMatchObject({ totalTokens: 0, costUSD: 0, models: [] });
   });
 
   test("a billing cycle runs across the year end", () => {
@@ -54,6 +56,7 @@ describe("Codex", () => {
       { date: "2030-03-03", totalTokens: 10, totalCost: 0.1, modelBreakdowns: [
         { modelName: "gpt-a", inputTokens: 4, outputTokens: 3, cacheCreationTokens: 2, cacheReadTokens: 1 },
       ] },
+      { date: "2030-03-04", totalTokens: 9, costUSD: 9, models: { "gpt-b": { totalTokens: 9 } } }, // after it
       { date: "2030-03-03", totalTokens: 5, costUSD: 0.2, models: { "gpt-b": { totalTokens: 5 } } },
     ], day(2030, 3, 1), day(2030, 3, 3));
     expect(month.days.map(d => [d.date, d.tokens])).toEqual([["2030-03-01", 150], ["2030-03-02", 0], ["2030-03-03", 15]]);

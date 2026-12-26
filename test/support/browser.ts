@@ -1,5 +1,6 @@
-/** A headless Chromium whose pages can reach only the server under test, and
-    which remembers anything a page tried or logged that it shouldn't have. */
+/** A headless Chromium whose pages can ask only the server under test, and
+    which remembers anything a page tried or logged that it shouldn't have. A
+    redirect can't be stopped, only remembered; none of the app's routes send one. */
 import { chromium, type Browser, type Page } from "playwright-core";
 
 export async function launchBrowser(): Promise<Browser> {
@@ -45,6 +46,9 @@ export async function openPage(
   });
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
+  page.on("request", request => {
+    if (request.redirectedFrom() && elsewhere(new URL(request.url()))) problems.push(`redirected to: ${request.url()}`);
+  });
   page.on("pageerror", error => problems.push(`page error: ${error.message}`));
   page.on("console", message => {
     if (message.type() === "error") problems.push(`console: ${message.text()}`);

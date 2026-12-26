@@ -11,6 +11,11 @@ export interface MonthUsage {
   days: { date: string; tokens: number; costUSD: number }[]; // zero-filled, window start → today
 }
 
+/** The entries dated from `start` to `now`: totals, models and days all count
+    these and nothing else. */
+const inWindow = (entries: any[], date: (entry: any) => string, start: Date, now: Date) =>
+  entries.filter(e => date(e) >= localYmd(start) && date(e) <= localYmd(now));
+
 /** Every date from `start` to `now`, with what `total` says was used on it,
     zero-filled so the chart shows quiet days too. */
 function daySeries(
@@ -47,7 +52,9 @@ function claudeModels(entries: any[]): MonthUsage["models"] {
 }
 
 /** `ccusage claude daily`; `billingCycle` when `start` is a renewal date. */
-export function claudeMonth(entries: any[], start: Date, now: Date, billingCycle: boolean): MonthUsage {
+export function claudeMonth(all: any[], start: Date, now: Date, billingCycle: boolean): MonthUsage {
+  const date = (entry: any) => String(entry.period);
+  const entries = inWindow(all, date, start, now);
   const models = claudeModels(entries);
   return {
     month: now.toISOString().slice(0, 7),
@@ -55,7 +62,7 @@ export function claudeMonth(entries: any[], start: Date, now: Date, billingCycle
     totalTokens: sum(models, m => m.tokens),
     costUSD: sum(models, m => m.costUSD),
     models,
-    days: daySeries(entries, e => String(e.period), sameDay => {
+    days: daySeries(entries, date, sameDay => {
       const used = claudeModels(sameDay);
       return { tokens: sum(used, m => m.tokens), costUSD: sum(used, m => m.costUSD) };
     }, start, now),
@@ -64,7 +71,8 @@ export function claudeMonth(entries: any[], start: Date, now: Date, billingCycle
 
 /** `ccusage codex daily`. */
 export function codexMonth(all: any[], start: Date, now: Date): MonthUsage {
-  const entries = all.filter(e => String(e.date) >= localYmd(start));
+  const date = (entry: any) => String(entry.date);
+  const entries = inWindow(all, date, start, now);
   const byModel = new Map<string, { tokens: number; costUSD: number }>();
   // ccusage codex emits a `models` object today; tolerate the claude-style
   // `modelBreakdowns` array too, since ccusage is fetched unpinned via bunx
@@ -82,7 +90,7 @@ export function codexMonth(all: any[], start: Date, now: Date): MonthUsage {
       byModel.set(model, cur);
     }
   }
-  const days = daySeries(entries, e => String(e.date), sameDay => ({
+  const days = daySeries(entries, date, sameDay => ({
     tokens: sum(sameDay, e => e.totalTokens ?? 0),
     costUSD: sum(sameDay, e => e.costUSD ?? e.totalCost ?? 0),
   }), start, now);

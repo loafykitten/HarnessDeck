@@ -46,7 +46,7 @@
       </div>
       <span class="cx-note">
         {#if cxErr}<span class="cx-err">{cxErr}</span>
-        {:else if cx.mode === null}<span class="cx-err">can't read ~/.codex/config.toml, so the billing mode is unknown</span>
+        {:else if cx.mode === null}<span class="cx-err">can't tell from ~/.codex/config.toml, so the billing mode is unknown</span>
         {:else if cx.mode === "oauth"}signed in with ChatGPT — usage draws on your subscription's windows
         {:else}pay-as-you-go on your {cx.providerName ?? "API"} key{/if}
       </span>
