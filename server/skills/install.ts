@@ -110,21 +110,33 @@ async function staysInside(root: string, link: string): Promise<boolean> {
 
 /** git and unzip recreate symlinks verbatim; one pointing outside its skill
     would hand the file editor a path to anything the server can touch.
-    Links that resolve inside the skill are kept. Doesn't follow links, so
-    a self-referencing loop can't recurse. */
+    Links that resolve inside the skill are kept; ones that lead nowhere are
+    removed too. Doesn't follow links, so a self-referencing loop can't
+    recurse. */
 async function stripEscapingLinks(skillDir: string): Promise<void> {
+  let removed: boolean;
   async function walk(root: string, dir: string) {
     for (const e of await readdir(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
       if (e.isSymbolicLink()) {
-        if (!(await staysInside(root, p))) await rm(p, { force: true });
+        // stat resolves the way the system will: a missing target, or a path
+        // running through a file, is a dead link whatever its text says
+        const opens = await stat(p).then(() => true, () => false);
+        if (!opens || !(await staysInside(root, p))) {
+          await rm(p, { force: true });
+          removed = true;
+        }
       } else if (e.isDirectory()) {
         await walk(root, p);
       }
     }
   }
   const root = await realpath(skillDir);
-  await walk(root, root);
+  // removing a link can strand another that went through it
+  do {
+    removed = false;
+    await walk(root, root);
+  } while (removed);
 }
 
 export async function installFromUrl(url: string):

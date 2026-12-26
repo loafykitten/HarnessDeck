@@ -1,4 +1,5 @@
 /** Installing a skill downloads someone else's files onto this machine. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ beforeAll(async () => {
     },
   });
   repos = gitHost(join(box.root, "repos"), box.env);
+  box.allowLoopback(files.port!);
   server = await box.start();
 });
 afterAll(async () => {
@@ -111,14 +113,44 @@ describe("from a zip", () => {
     expect(readdirSync(join(box.home, "target"))).toEqual(["keep"]);
   });
 
-  test("a link that would leave the skill is never installed", async () => {
+  test.each([
+    ["an absolute target", () => join(box.home, "secret")],
+    ["a climbing target", () => "../../../../../../../../etc/hosts"],
+  ])("a link with %s is never installed", async (_, target) => {
     box.write("secret", "key");
-    for (const target of [join(box.home, "secret"), "../../../../../../../../etc/hosts"]) {
-      // Some unzips refuse such links outright, others create them for the
-      // installer to strip; either way none may end up in the skills folder.
-      await installZip([{ name: "s/SKILL.md", content: manifest("s") }, { name: "s/out", linkTo: target }]);
-      expect(existsSync(join(skills, "s")) ? links(join(skills, "s")) : []).toEqual([]);
-    }
+    const res = await installZip([{ name: "s/SKILL.md", content: manifest("s") }, { name: "s/out", linkTo: target() }]);
+    // Some unzips refuse such links outright, others create them for the
+    // installer to strip. Either way this archive really was processed.
+    expect(res.body.skipped ?? []).toEqual([]);
+    expect(res.body.installed ?? res.body.error).toBeDefined();
+    expect(existsSync(join(skills, "s")) ? links(join(skills, "s")) : []).toEqual([]);
+  });
+
+  test("a link that only worked through a removed one is removed with it", async () => {
+    box.write("secret", "key");
+    // several names, so whatever order the folder is read in, some chain is
+    // looked at before the link it depends on has gone
+    const names = ["a", "b", "c", "d", "e"];
+    const res = await installZip([
+      { name: "s/SKILL.md", content: manifest("s") },
+      ...names.map((name, i) => ({ name: `s/${name}`, linkTo: names[i + 1] ?? "gone" })),
+      ...[...names].reverse().map((name, i, all) => ({ name: `s/z${name}`, linkTo: i ? `z${all[i - 1]}` : "gone" })),
+    ]);
+    expect(res.body.installed).toEqual(["s"]);
+    expect(links(join(skills, "s"))).toEqual([]);
+  });
+
+  test("a path running through a file is a dead link, wherever its text ends up", async () => {
+    const res = await installZip([
+      { name: "s/SKILL.md", content: manifest("s") },
+      { name: "s/docs/guide.md", content: "guide" },
+      { name: "s/through", linkTo: "docs/guide.md/../guide.md" },
+      { name: "s/after", linkTo: "SKILL.md/../docs" },
+      { name: "s/below", linkTo: "SKILL.md/x" },
+      { name: "s/fine", linkTo: "docs/../docs/guide.md" },
+    ]);
+    expect(res.body.installed).toEqual(["s"]);
+    expect(links(join(skills, "s")).map(link => link.target)).toEqual(["docs/../docs/guide.md"]);
   });
 
   test("dangling and self-referencing links are dropped", async () => {
