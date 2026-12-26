@@ -82,10 +82,11 @@ differently — so this part is bespoke:
 
 Codex's API-key ⇄ ChatGPT-OAuth switch works by commenting/uncommenting the
 top-level `model_provider` line in `~/.codex/config.toml`
-(`server/usage/codex-auth.ts: getCodexMode/setCodexMode`, `PUT /api/codex/mode`). If a
+(`server/usage/codex-toml.ts`, `codex-auth.ts`, `PUT /api/codex/mode`). If a
 new harness has an equivalent dual-auth story, follow that pattern: detect
-the mode by reading the config, toggle by making the smallest possible
-byte-preserving edit, and expose GET/PUT endpoints the dashboard toggle and
+the mode from the parsed config, toggle by making the smallest possible
+byte-preserving edit, parse the result to check it before writing, refuse when
+in doubt, and expose GET/PUT endpoints the dashboard toggle and
 Config view share.
 
 ### 4. Updater chip + plan badge (per-harness)

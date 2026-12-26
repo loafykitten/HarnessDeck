@@ -1,0 +1,12 @@
+#!/bin/sh
+mkdir -p "$HOME/.fake"
+printf 'codex\t%s\t%s\n' "$PWD" "$*" >> "$HOME/.fake/calls.log"
+case "$1" in
+  --version) echo "codex-cli 0.100.0"; exit 0 ;;
+  update) echo "codex is up to date"; exit 0 ;;
+  app-server) exec bun "$HD_SUPPORT/fake-codex-app-server.ts" ;;
+esac
+screen="$HOME/.fake/screens/codex-${PWD##*/}"
+[ -f "$screen" ] || screen="$PWD/.screen"
+if [ -f "$screen" ]; then cat "$screen"; else echo "fake codex ready"; fi
+exec cat

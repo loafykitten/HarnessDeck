@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { ttlCache } from "../cache";
 import { CODEX_SESSIONS_DIR, codexRolloutFiles } from "../paths";
 import { run } from "../proc";
-import { ccusageJson, localYmd, type MonthUsage } from "./claude";
+import { ccusageJson } from "./claude";
+import { localYmd } from "./dates";
+import { codexMonth, type MonthUsage } from "./month";
 
 // ---------- OAuth rate limits (5h / weekly windows) ----------
 
@@ -208,44 +210,5 @@ async function computeMonth(): Promise<MonthUsage> {
   // subscription concept; codex bills separately, so calendar month it is)
   const start = new Date(now.getFullYear(), now.getMonth(), 1);
   const res = await ccusageJson(["codex", "daily", "--since", localYmd(start).replaceAll("-", ""), "--json"]);
-  const entries: any[] = (res.daily ?? [])
-    .filter((e: any) => String(e.date) >= localYmd(start));
-
-  const byModel = new Map<string, { tokens: number; costUSD: number }>();
-  const days: MonthUsage["days"] = [];
-  const byDay = new Map(entries.map(e => [String(e.date), e]));
-  // ccusage codex emits a `models` object today; tolerate the claude-style
-  // `modelBreakdowns` array too, since ccusage is fetched unpinned via bunx
-  for (const e of entries) {
-    const perModel: { model: string; tokens: number }[] = e.models
-      ? Object.entries<any>(e.models).map(([model, m]) => ({ model, tokens: m.totalTokens ?? 0 }))
-      : (e.modelBreakdowns ?? []).map((m: any) => ({
-          model: String(m.modelName ?? "unknown"),
-          tokens: (m.inputTokens ?? 0) + (m.outputTokens ?? 0) +
-                  (m.cacheCreationTokens ?? 0) + (m.cacheReadTokens ?? 0),
-        }));
-    for (const { model, tokens } of perModel) {
-      const cur = byModel.get(model) ?? { tokens: 0, costUSD: 0 };
-      cur.tokens += tokens;
-      byModel.set(model, cur);
-    }
-  }
-  for (let d = new Date(start); d.getTime() <= now.getTime(); d.setDate(d.getDate() + 1)) {
-    const e: any = byDay.get(localYmd(d));
-    days.push({
-      date: localYmd(d),
-      tokens: e?.totalTokens ?? 0,
-      costUSD: e?.costUSD ?? e?.totalCost ?? 0,
-    });
-  }
-
-  const data: MonthUsage = {
-    month: now.toISOString().slice(0, 7),
-    since: null,
-    totalTokens: days.reduce((a, x) => a + x.tokens, 0),
-    costUSD: days.reduce((a, x) => a + x.costUSD, 0),
-    models: [...byModel.entries()].map(([model, v]) => ({ model, ...v })),
-    days,
-  };
-  return data;
+  return codexMonth(res.daily ?? [], start, now);
 }

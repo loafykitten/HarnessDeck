@@ -1,0 +1,3 @@
+#!/bin/sh
+# Every tmux call is pinned to the sandbox socket; without one, refuse.
+exec "${HD_TMUX_REAL:?}" -S "${HD_TMUX_SOCKET:?}" -f /dev/null "$@"

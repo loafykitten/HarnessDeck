@@ -1,71 +1,56 @@
 import { join } from "node:path";
 import { CODEX_HOME } from "../paths";
+import { inspectCodexConfig, switchCodexMode, type CodexMode } from "./codex-toml";
 
 // env override exists so tests can exercise the mode toggle on a copy
 const CONFIG_TOML = process.env.HD_CODEX_CONFIG ?? join(CODEX_HOME, "config.toml");
 
-/** "api" = a top-level `model_provider = …` line is active in config.toml
-    (requests go to that provider on an API key); "oauth" = the line is
-    commented out, so codex falls back to its ChatGPT login. Toggling is
-    exactly commenting/uncommenting that one line — everything else in the
-    file is left byte-identical. */
-export type CodexMode = "api" | "oauth";
+export type { CodexMode } from "./codex-toml";
 export interface CodexConfig {
   mode: CodexMode;
   providerName: string | null;
 }
 
-/** Top-level TOML keys can only appear before the first [section] header,
-    so scope the match to that prefix — `model_provider` inside a section
-    (or in a comment elsewhere) must not count. */
-function topLevel(text: string): string {
-  const i = text.search(/^\s*\[/m);
-  return i === -1 ? text : text.slice(0, i);
-}
-
-export async function getCodexConfig(): Promise<CodexConfig> {
-  const text = await Bun.file(CONFIG_TOML).text().catch(() => "");
-  const head = topLevel(text);
-  const mode = /^[ \t]*model_provider[ \t]*=/m.test(head) ? "api" : "oauth";
-  const id = head.match(/^[ \t]*(?:#[ \t]*)?model_provider[ \t]*=[ \t]*"([^"]+)"/m)?.[1];
-  if (!id) return { mode, providerName: null };
-  let inSection = false;
-  for (const line of text.split("\n")) {
-    const header = line.match(/^\s*\[(.+?)\]\s*$/);
-    if (header) {
-      inSection = header[1] === `model_providers.${id}` || header[1] === `model_providers."${id}"`;
-      continue;
-    }
-    if (!inSection) continue;
-    const name = line.match(/^[ \t]*name[ \t]*=[ \t]*"([^"]+)"/);
-    if (name) return { mode, providerName: name[1] };
+/** Null when there is no file. Strict UTF-8 and a kept byte-order mark, so
+    writing the text back cannot alter bytes this app didn't mean to. */
+async function readConfig(): Promise<string | null> {
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await Bun.file(CONFIG_TOML).arrayBuffer();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
-  return { mode, providerName: id };
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error("config.toml is not valid UTF-8");
+  }
 }
 
-export async function getCodexMode(): Promise<CodexMode> {
-  return (await getCodexConfig()).mode;
+/** Throws when the file is there but cannot be understood: a guess could name
+    the wrong account as the one being billed. */
+export async function getCodexConfig(): Promise<CodexConfig> {
+  const text = await readConfig();
+  return text === null ? { mode: "oauth", providerName: null } : inspectCodexConfig(text);
 }
 
 export async function setCodexMode(mode: CodexMode):
   Promise<{ mode: CodexMode; configText: string } | { error: string }> {
-  const text = await Bun.file(CONFIG_TOML).text().catch(() => null);
-  if (text === null) return { error: `cannot read ${CONFIG_TOML}` };
-  const head = topLevel(text);
-  let newHead: string;
-  if (mode === "oauth") {
-    if (!/^[ \t]*model_provider[ \t]*=/m.test(head)) return { mode, configText: text }; // already
-    newHead = head.replace(/^([ \t]*)(model_provider[ \t]*=)/m, "$1# $2");
-  } else {
-    if (/^[ \t]*model_provider[ \t]*=/m.test(head)) return { mode, configText: text }; // already
-    if (!/^[ \t]*#[ \t]*model_provider[ \t]*=/m.test(head)) {
-      return { error: "no commented model_provider line in config.toml to re-enable" };
+  try {
+    const text = await readConfig();
+    if (text === null) return { error: `cannot read ${CONFIG_TOML}` };
+    const result = switchCodexMode(text, mode);
+    if ("error" in result) return result;
+    if (result.text !== text) {
+      // Codex and the settings editor write this file too
+      if (await readConfig() !== text) return { error: "config.toml just changed; try again" };
+      await Bun.write(CONFIG_TOML, result.text);
     }
-    newHead = head.replace(/^([ \t]*)#[ \t]*(model_provider[ \t]*=)/m, "$1$2");
+    return { mode, configText: result.text };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
   }
-  const configText = newHead + text.slice(head.length);
-  await Bun.write(CONFIG_TOML, configText);
-  return { mode, configText };
 }
 
 export interface CodexPlan {

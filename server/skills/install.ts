@@ -1,6 +1,6 @@
-import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readlink, realpath, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { run } from "../proc";
 import { INSTALL_DIR, parseFrontmatter, sanitizeName } from "./skills";
 
@@ -91,24 +91,52 @@ async function extractCapped(zipPath: string, dest: string): Promise<"ok" | "too
   return code === 0 ? "ok" : "failed";
 }
 
+/** Follows a link's text one step at a time and says whether it ever leaves
+    root. Judging only where it ends up isn't enough: the folder is moved after
+    this check, and a path that climbs out and back in by name would then lead
+    somewhere else. */
+async function staysInside(root: string, link: string): Promise<boolean> {
+  const target = await readlink(link);
+  if (isAbsolute(target)) return false;
+  let at = dirname(link);
+  for (const part of target.split("/")) {
+    if (!part || part === ".") continue;
+    const next = part === ".." ? dirname(at) : await realpath(join(at, part)).catch(() => null);
+    if (!next || (next !== root && !next.startsWith(root + "/"))) return false;
+    at = next;
+  }
+  return at !== root;
+}
+
 /** git and unzip recreate symlinks verbatim; one pointing outside its skill
     would hand the file editor a path to anything the server can touch.
-    Links that resolve inside the skill are kept. Doesn't follow links, so
-    a self-referencing loop can't recurse. */
+    Links that resolve inside the skill are kept; ones that lead nowhere are
+    removed too. Doesn't follow links, so a self-referencing loop can't
+    recurse. */
 async function stripEscapingLinks(skillDir: string): Promise<void> {
-  const root = await realpath(skillDir);
-  async function walk(dir: string) {
+  let removed: boolean;
+  async function walk(root: string, dir: string) {
     for (const e of await readdir(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
       if (e.isSymbolicLink()) {
-        const target = await realpath(p).catch(() => null);
-        if (!target || !target.startsWith(root + "/")) await rm(p, { force: true });
+        // stat resolves the way the system will: a missing target, or a path
+        // running through a file, is a dead link whatever its text says
+        const opens = await stat(p).then(() => true, () => false);
+        if (!opens || !(await staysInside(root, p))) {
+          await rm(p, { force: true });
+          removed = true;
+        }
       } else if (e.isDirectory()) {
-        await walk(p);
+        await walk(root, p);
       }
     }
   }
-  await walk(skillDir);
+  const root = await realpath(skillDir);
+  // removing a link can strand another that went through it
+  do {
+    removed = false;
+    await walk(root, root);
+  } while (removed);
 }
 
 export async function installFromUrl(url: string):

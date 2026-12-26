@@ -1,0 +1,5 @@
+#!/bin/sh
+printf 'bunx\t%s\t%s\n' "$PWD" "$*" >> "$HOME/.fake/calls.log"
+[ "$1" = ccusage ] || exit 1
+fixture="$HOME/.fake/ccusage-$2-$3.json"
+if [ -f "$fixture" ]; then cat "$fixture"; else echo '{"daily":[],"sessions":[]}'; fi

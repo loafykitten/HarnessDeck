@@ -1,0 +1,6 @@
+{
+  // the suite and demo scripts, which import server and web modules directly
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"] },
+  "include": ["./**/*.ts", "../scripts/**/*.ts"]
+}

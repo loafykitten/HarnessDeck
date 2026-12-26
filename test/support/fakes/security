@@ -1,0 +1,4 @@
+#!/bin/sh
+# The macOS Keychain: empty unless a test puts credentials in it.
+[ -f "$HOME/.fake/keychain.json" ] || exit 44
+cat "$HOME/.fake/keychain.json"

@@ -203,7 +203,7 @@
   <button class="pv-back" onclick={() => navigate({ view: "dash" })}>‹ Back</button>
   <div class="pv-title">
     <b>{project}</b>
-    <span class="pv-path mono">{projInfo?.dir?.replace(/^\/Users\/[^/]+/, "~") ?? ""}</span>
+    <span class="pv-path mono">{projInfo ? `~/Developer/${projInfo.name}` : ""}</span>
   </div>
   <div class="pv-side">
   <div class="pv-metas">
