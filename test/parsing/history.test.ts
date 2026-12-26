@@ -1,10 +1,12 @@
 /** After a restart, chat history is rebuilt from Claude Code's transcripts and
     Codex's rollout files. Each test writes one and reads back what a browser
     would be sent. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { createSandbox, freePort, type Sandbox, type ServerProcess } from "../support/sandbox";
 import { openSocket } from "../support/ws";
+import { upgrade } from "../support/http";
 import type { ChatInit } from "../../shared/chat";
 
 let box: Sandbox;
@@ -119,5 +121,5 @@ test("rebuilds a Codex conversation from its rollout", async () => {
 
 test("a missing transcript gives an empty feed, and foreign ids are not loaded", async () => {
   expect((await init("chat-lost")).backlog).toEqual([]);
-  await expect(openSocket(server.port, "/ws/chat/not-a-chat-id")).rejects.toThrow();
+  expect((await upgrade(server.port, "/ws/chat/not-a-chat-id")).status).toBe(404);
 });

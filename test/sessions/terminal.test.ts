@@ -1,8 +1,10 @@
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createSandbox, until, type Sandbox, type ServerProcess } from "../support/sandbox";
 import { openSocket } from "../support/ws";
+import { upgrade } from "../support/http";
 import type { Session } from "../../server/terminal/sessions";
 
 const sessionsOn = (server: ServerProcess) => server.json<Session[]>("/api/sessions");
@@ -36,7 +38,8 @@ describe("a session's life", () => {
 
     const [session] = await sessionsOn(server);
     expect(session).toMatchObject({ project: "lantern", name: "main", harness: "claude", attached: 0 });
-    expect(Math.abs(Date.now() - session.created)).toBeLessThan(10_000);
+    const created = box.tmux("display-message", "-p", "-t", "cc-lantern--main:", "#{session_created}").out;
+    expect(session.created).toBe(Number(created) * 1000);
   });
 
   test("a codex session is kept apart from a claude one with the same name", async () => {
@@ -104,7 +107,7 @@ describe("a session's life", () => {
     expect((await sessionsOn(server)).map(s => s.id)).not.toContain("my-own-work");
     expect((await close(server, "my-own-work")).status).toBe(404);
     expect(await server.json<object>("/api/sessions/my-own-work/alive")).toEqual({ alive: false });
-    await expect(openSocket(server.port, "/ws/session/my-own-work")).rejects.toThrow("could not open");
+    expect((await upgrade(server.port, "/ws/session/my-own-work")).status).toBe(404);
     const paste = await server.fetch("/api/sessions/my-own-work/image", {
       method: "POST", headers: { "content-type": "image/png" }, body: "png",
     });

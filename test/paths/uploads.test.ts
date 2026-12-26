@@ -1,8 +1,10 @@
 /** Pasted images: where they land, what is accepted, what can be read back. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, symlinkSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createSandbox, until, type Sandbox, type ServerProcess } from "../support/sandbox";
+import { keepAlive } from "../support/http";
 
 let box: Sandbox;
 let server: ServerProcess;
@@ -96,19 +98,22 @@ describe("into a chat", () => {
 
   test("a refused upload does not leave the connection stuck for the next request", async () => {
     // the browser reuses one connection; unfixed, the request after a refusal
-    // hangs about nine times in ten
+    // on it is never answered
     const tooBig = new Uint8Array(6 * MB);
-    for (let attempt = 0; attempt < 6; attempt++) {
-      for (const [path, type] of [
-        [`/api/chat/sessions/${chat}/image`, "image/png"],
-        [`/api/chat/sessions/${chat}/image`, "text/plain"],
-        ["/api/sessions/cc-nope--x/image", "image/png"],
-      ]) {
-        expect((await upload(path, tooBig, type)).status).toBeGreaterThanOrEqual(400);
-        const next = await server.fetch("/api/harnesses", { method: "GET", signal: AbortSignal.timeout(2_000) });
-        expect(next.status).toBe(200);
-        await next.text();
+    const connection = keepAlive(server.port);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        for (const [path, type, status] of [
+          [`/api/chat/sessions/${chat}/image`, "image/png", 413],
+          [`/api/chat/sessions/${chat}/image`, "text/plain", 415],
+          ["/api/sessions/cc-nope--x/image", "image/png", 404],
+        ] as const) {
+          expect(await connection.send("POST", path, type, tooBig)).toBe(status);
+          expect(await connection.send("GET", "/api/harnesses")).toBe(200);
+        }
       }
+    } finally {
+      connection.close();
     }
   });
 

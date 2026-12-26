@@ -1,5 +1,6 @@
 /** An isolated chat gets its own checkout, and deleting the chat must never
     throw work away. Driven through the API against real git repositories. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";

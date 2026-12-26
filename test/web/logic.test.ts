@@ -1,4 +1,5 @@
 /** Pure functions behind the screens. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { allAdded, lineDiff, parseUnified } from "../../web/src/lib/diff";
 import { toolLook } from "../../web/src/lib/tools";

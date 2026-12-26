@@ -1,6 +1,7 @@
 /** There is no login, so this guard is what stands between other websites (or
     other machines) and a server that opens terminals. Everything here goes over
     real sockets to a running server. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -69,8 +70,25 @@ describe("Host", () => {
   });
 
   test("refuses a request with no usable Host", async () => {
-    expect((await raw(port, { host: null, version: "1.0" })).status).not.toBe(200);
-    expect((await raw(port, { host: "localhost:not-a-port" })).status).not.toBe(200);
+    expect((await raw(port, { host: null, version: "1.0" })).status).toBe(403);
+    expect((await raw(port, { host: "localhost:not-a-port" })).status).toBe(403);
+  });
+
+  // DNS rebinding in full: the page's Origin agrees with the Host it sends
+  test.each([
+    ["GET", "/api/harnesses"], ["POST", "/api/sessions"], ["GET", "/"],
+  ])("refuses an untrusted Host even with a matching Origin (%s %s)", async (method, path) => {
+    const host = `evil.example:${port}`;
+    const before = await sessionCount();
+    const res = await raw(port, {
+      method, path, host, origin: `http://${host}`,
+      ...(method === "POST"
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: "demo", name: "rebound" }) }
+        : {}),
+    });
+    expect(res.status).toBe(403);
+    expect(res.text).toContain("host not allowed");
+    expect(await sessionCount()).toBe(before);
   });
 
   test("applies to static files and unknown paths, not only the API", async () => {

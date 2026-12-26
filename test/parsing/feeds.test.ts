@@ -1,5 +1,6 @@
 /** The dashboard's outside-world extras: update checks, the news ticker and the
     greeting. All third parties are faked; feed text is untrusted input. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { describe, expect, test } from "bun:test";
 import { createSandbox, until, type Sandbox, type ServerProcess } from "../support/sandbox";
 import { reply } from "../support/internet";

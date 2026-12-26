@@ -1,9 +1,11 @@
 /** Chat sessions against a fake `codex app-server`: what the browser is told,
     what the agent is told, and what survives a restart. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { createSandbox, until, type Sandbox, type ServerProcess } from "../support/sandbox";
 import { openSocket } from "../support/ws";
+import { upgrade } from "../support/http";
 import type { ChatSession } from "../../shared/chat";
 
 let box: Sandbox;
@@ -167,6 +169,16 @@ test("an isolated chat's agent may commit but not rewrite git config or hooks", 
   }
 });
 
+test("a Claude chat in a sandbox starts the fake, never the SDK's own program", async () => {
+  const chat = await newChat({ harness: "claude" });
+  const client = await attach(chat.id);
+  client.send({ type: "user_message", text: "hello" });
+  const error = await client.event(e => e.type === "error", "the fake's refusal");
+  expect(error.message).toContain("exited with code 1");
+  // the SDK was run against the sandbox's `claude`, which logged the call
+  expect(box.calls("claude").some(call => call.args.startsWith("--output-format stream-json"))).toBe(true);
+});
+
 test("deleting a chat stops its agent and removes it", async () => {
   const chat = await newChat();
   const client = await attach(chat.id);
@@ -174,7 +186,7 @@ test("deleting a chat stops its agent and removes it", async () => {
   await client.event(e => e.type === "status" && e.status === "working");
   expect((await server.send("DELETE", `/api/chat/sessions/${chat.id}`)).status).toBe(200);
   expect((await server.send("DELETE", `/api/chat/sessions/${chat.id}`)).status).toBe(404);
-  await expect(openSocket(server.port, `/ws/chat/${chat.id}`)).rejects.toThrow();
+  expect((await upgrade(server.port, `/ws/chat/${chat.id}`)).status).toBe(404);
 });
 
 test("chat names, projects and settings are validated", async () => {

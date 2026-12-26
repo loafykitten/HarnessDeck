@@ -1,5 +1,6 @@
 /** The browser side of a chat: turning the server's event stream into the feed,
     across reconnects and restarts. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { ChatEvent, ChatSession } from "../../shared/chat";
 

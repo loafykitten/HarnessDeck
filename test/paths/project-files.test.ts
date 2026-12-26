@@ -1,5 +1,6 @@
 /** What the browser can learn about files on this machine: the project list
     and tree, and the static file server. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
