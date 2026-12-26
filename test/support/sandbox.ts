@@ -111,6 +111,8 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
   }
   // an interactive zsh with no rc file at all offers to create one
   writeFileSync(join(home, ".zshrc"), "");
+  // background repacking would race the tests that copy repositories
+  writeFileSync(join(home, ".gitconfig"), "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 
   for (const name of FAKE_CLIS) {
     const target = join(bin, name);
