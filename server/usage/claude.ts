@@ -140,28 +140,32 @@ interface OAuthUsage {
 
 const profileCache: { at: number; data: Profile | null } = { at: 0, data: null };
 
+/** `day` of the given month (which may overflow into the next year), clamped
+    to the month's last day: the 31st renews on Feb 28, not Mar 3. */
+function inMonth(year: number, month: number, day: number, hours = 0, minutes = 0): Date {
+  return new Date(year, month, Math.min(day, new Date(year, month + 1, 0).getDate()), hours, minutes);
+}
+
 /** Next monthly anniversary of the subscription start date. Assumes monthly
     billing (annual plans will show the monthly anniversary instead). */
 function nextRenewal(createdIso: string): string {
   const created = new Date(createdIso);
   const now = new Date();
-  const next = new Date(now.getFullYear(), now.getMonth(), created.getDate(),
-    created.getHours(), created.getMinutes());
-  if (next.getTime() <= now.getTime()) next.setMonth(next.getMonth() + 1);
+  const anniversary = (month: number) =>
+    inMonth(now.getFullYear(), month, created.getDate(), created.getHours(), created.getMinutes());
+  let next = anniversary(now.getMonth());
+  if (next.getTime() <= now.getTime()) next = anniversary(now.getMonth() + 1);
   return next.toISOString();
 }
 
-/** Next/previous occurrence of a configured renewal day-of-month. Days past
-    a month's end clamp to its last day (renewalDay 31 → Feb 28). */
+/** Next/previous occurrence of a configured renewal day-of-month. */
 function renewalFromDay(day: number, direction: "next" | "prev"): Date {
   const now = new Date();
-  const clamp = (y: number, m: number) =>
-    new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
-  let d = clamp(now.getFullYear(), now.getMonth());
+  let d = inMonth(now.getFullYear(), now.getMonth(), day);
   if (direction === "next" && d.getTime() <= now.getTime()) {
-    d = clamp(now.getFullYear(), now.getMonth() + 1);
+    d = inMonth(now.getFullYear(), now.getMonth() + 1, day);
   } else if (direction === "prev" && d.getTime() > now.getTime()) {
-    d = clamp(now.getFullYear(), now.getMonth() - 1);
+    d = inMonth(now.getFullYear(), now.getMonth() - 1, day);
   }
   return d;
 }
