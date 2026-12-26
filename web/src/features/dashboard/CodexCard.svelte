@@ -46,6 +46,7 @@
       </div>
       <span class="cx-note">
         {#if cxErr}<span class="cx-err">{cxErr}</span>
+        {:else if cx.mode === null}<span class="cx-err">can't read ~/.codex/config.toml, so the billing mode is unknown</span>
         {:else if cx.mode === "oauth"}signed in with ChatGPT — usage draws on your subscription's windows
         {:else}pay-as-you-go on your {cx.providerName ?? "API"} key{/if}
       </span>
@@ -78,7 +79,7 @@
           <div class="card-sub">daily burn · all Codex usage</div>
           <BurnChart days={cx.month?.days ?? []}/>
         </div>
-      {:else}
+      {:else if cx.mode === "api"}
         <div class="hc-cell">
           <h3>API spend</h3>
           <div class="stat-big">{cxSpend ? fmtUSD(cxSpend.api.costUSD) : "–"}</div>
@@ -99,6 +100,12 @@
           <div class="card-sub">All Codex usage this month</div>
           <BurnChart days={cx.month?.days ?? []}/>
         </div>
+      {:else}
+        <div class="hc-cell">
+          <h3>Daily burn</h3>
+          <div class="card-sub">All Codex usage this month</div>
+          <BurnChart days={cx.month?.days ?? []}/>
+        </div>
       {/if}
     </div>
   </div>
@@ -107,6 +114,7 @@
 <style>
   .cx-note{font-size:11px;color:var(--ink-faint);flex:1 1 120px;min-width:0;text-align:right;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cx-note:has(.cx-err){white-space:normal}
   .cx-err{color:var(--accent-2)}
   .cx-busy{opacity:.55;pointer-events:none}
 </style>

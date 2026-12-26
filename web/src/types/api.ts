@@ -45,7 +45,8 @@ export interface Usage {
   } | null;
   month: MonthUsage | null;
   codex: {
-    mode: CodexMode;
+    /** null when ~/.codex/config.toml can't be read or parsed */
+    mode: CodexMode | null;
     providerName: string | null;
     limits: {
       fiveHour: { pct: number | null; resetsAt: string | null };

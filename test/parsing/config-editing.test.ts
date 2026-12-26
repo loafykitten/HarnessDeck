@@ -1,7 +1,8 @@
 /** The app edits files the user owns and other tools read. Anything it does not
     understand has to come through byte for byte. */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createSandbox, type Sandbox, type ServerProcess } from "../support/sandbox";
 
@@ -53,12 +54,16 @@ describe("switching the Codex auth mode", () => {
     expect(file()).toBe(CONFIG);
   });
 
-  test("keeps Windows line endings and a missing final newline", async () => {
-    const crlf = CONFIG.replaceAll("\n", "\r\n");
-    box.write(toml, crlf);
-    await set("oauth");
-    await set("api");
-    expect(file()).toBe(crlf);
+  test("keeps Windows line endings, a byte-order mark and a missing final newline", async () => {
+    const config = "\uFEFF" + CONFIG.replaceAll("\n", "\r\n");
+    box.write(toml, config);
+    expect((await set("oauth")).status).toBe(200);
+    // it really did switch: two ignored requests would also leave the file alone
+    expect(await mode()).toBe("oauth");
+    expect(readFileSync(toml).toString()).toBe(config.replace('model_provider = "acme"', '# model_provider = "acme"'));
+    expect((await set("api")).status).toBe(200);
+    expect(await mode()).toBe("api");
+    expect(readFileSync(toml).toString()).toBe(config);
   });
 
   test("a provider you keep commented out is not mistaken for the active one", async () => {
@@ -107,6 +112,30 @@ describe("switching the Codex auth mode", () => {
     const res = await set("api");
     expect(res.status).toBe(409);
     expect(file()).toBe('model = "x"\n[profiles.p]\n# model_provider = "p"\n');
+  });
+
+  test.each([
+    ["is not valid TOML", Buffer.from('model_provider = "acme"\n[broken\n'), "not valid TOML"],
+    ["is not UTF-8", Buffer.from([0x23, 0xff, 0x0a]), "not valid UTF-8"],
+  ])("when the file %s, reports no mode and leaves it alone", async (_, bytes, reason) => {
+    box.write(toml, bytes);
+    const current = await server.send<{ error: string }>("GET", "/api/codex/mode");
+    expect(current.status).toBe(409);
+    expect(current.body.error).toContain(reason);
+    const shown = await server.json<{ codex: { mode: string | null }; errors: string[] }>("/api/usage");
+    expect(shown.codex.mode).toBeNull();
+    expect(shown.errors.join()).toContain(reason);
+    for (const to of ["api", "oauth"]) expect((await set(to)).status).toBe(409);
+    expect(readFileSync(toml)).toEqual(bytes);
+  });
+
+  test("a refusal says why, and writes nothing", async () => {
+    const config = '# model_provider = "a"\n# model_provider = "b"\n';
+    box.write(toml, config);
+    const res = await set("api");
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("several providers");
+    expect(file()).toBe(config);
   });
 
   test("never creates the file, and rejects unknown modes", async () => {

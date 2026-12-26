@@ -1,0 +1,159 @@
+/** Reads and switches the `model_provider` in Codex's config.toml, which
+    decides whether Codex bills an API key or uses the ChatGPT login.
+
+    A TOML parser is the judge of every edit: nothing is returned unless the new
+    text parses to exactly the old config with that one key removed or added.
+    When no single line passes that test, the switch is refused. */
+import { parse } from "smol-toml";
+
+export type CodexMode = "api" | "oauth";
+
+type Table = Record<string, unknown>;
+
+const KEY = `(?:model_provider|"model_provider"|'model_provider')`;
+const ACTIVE = new RegExp(`^[ \\t]*${KEY}[ \\t]*=`);
+const COMMENTED = new RegExp(`^[ \\t]*#[ \\t]*${KEY}[ \\t]*=`);
+/** Added when other commented-out providers exist, so switching back restores
+    the one that was in use. Only ever on one line at a time. */
+const MARKER = " # harnessdeck: was active";
+const MARKERS = /(?:[ \t]*# harnessdeck: was active)+(?=[ \t]*\r?$)/;
+
+const addMarker = (line: string) => line.replace(/\r?$/, end => MARKER + end);
+const stripMarker = (line: string) => line.replace(MARKERS, "");
+const commentOut = (line: string) => line.replace(/^[ \t]*/, indent => `${indent}# `);
+const uncomment = (line: string) => line.replace(/^([ \t]*)#[ \t]*/, "$1");
+
+const read = (text: string): Table => parse(text, { integersAsBigInt: "asNeeded" });
+
+const tryRead = (lines: string[]): Table | null => {
+  try {
+    return read(lines.join("\n"));
+  } catch {
+    return null;
+  }
+};
+
+const isTable = (value: unknown): value is Table => typeof value === "object" && value !== null;
+const own = (table: unknown, key: string): unknown =>
+  isTable(table) && Object.hasOwn(table, key) ? table[key] : undefined;
+
+/** `config` with the top-level provider set to `id`, or absent. */
+function withProvider(config: Table, id: string | undefined): Table {
+  const next = { ...config };
+  if (id === undefined) delete next.model_provider;
+  else next.model_provider = id;
+  return next;
+}
+
+const same = (a: Table | null, b: Table) => a !== null && Bun.deepEquals(a, b, true);
+
+/** What Codex will actually use: the active profile's provider wins over the
+    top-level one. */
+function effective(config: Table): { id: string | undefined; profile: string | null } {
+  const profile = own(config, "profile");
+  const override = typeof profile === "string"
+    ? own(own(own(config, "profiles"), profile), "model_provider")
+    : undefined;
+  const id = override ?? own(config, "model_provider");
+  if (id !== undefined && typeof id !== "string") throw new Error("model_provider in config.toml is not a string");
+  return { id, profile: override === undefined ? null : profile as string };
+}
+
+function providerName(config: Table, id: string): string {
+  const name = own(own(own(config, "model_providers"), id), "name");
+  return typeof name === "string" && name ? name : id;
+}
+
+interface Commented {
+  index: number;
+  id: string;
+  marked: boolean;
+}
+
+/** Commented-out lines that, uncommented, would set the top-level provider and
+    change nothing else. `config` must have no top-level provider. */
+function commentedProviders(lines: string[], config: Table): Commented[] {
+  return lines.flatMap((line, index) => {
+    if (!COMMENTED.test(line)) return [];
+    const next = tryRead(lines.with(index, uncomment(stripMarker(line))));
+    const id = own(next, "model_provider");
+    if (typeof id !== "string" || !same(next, withProvider(config, id))) return [];
+    return [{ index, id, marked: MARKERS.test(line) }];
+  });
+}
+
+/** The line that switching to the API key would restore. Picking between
+    different providers would be picking who gets billed, so it doesn't. */
+function restorable(found: Commented[]): Commented | { error: string } {
+  const marked = found.filter(line => line.marked);
+  const pool = marked.length ? marked : found;
+  if (pool.length === 0) return { error: "no commented model_provider line in config.toml to re-enable" };
+  if (new Set(pool.map(line => line.id)).size > 1) {
+    const where = pool.map(line => line.index + 1).join(", ");
+    return { error: `several providers are commented out in config.toml (lines ${where}); uncomment the one you want by hand` };
+  }
+  return pool[0];
+}
+
+function load(text: string): { bom: string; lines: string[]; config: Table } {
+  const bom = text.startsWith("﻿") ? "﻿" : "";
+  const body = text.slice(bom.length);
+  try {
+    return { bom, lines: body.split("\n"), config: read(body) };
+  } catch (error) {
+    // the first line of the parser's message, without its excerpt of the file
+    const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    throw new Error(`config.toml is not valid TOML (${reason})`);
+  }
+}
+
+/** The mode Codex is in, and the provider it names. In "oauth" mode that is the
+    provider switching back would restore, when there is no doubt about it.
+    Throws when the file cannot be understood. */
+export function inspectCodexConfig(text: string): { mode: CodexMode; providerName: string | null } {
+  const { lines, config } = load(text);
+  const { id } = effective(config);
+  if (id !== undefined) return { mode: "api", providerName: providerName(config, id) };
+  const target = restorable(commentedProviders(lines, config));
+  return { mode: "oauth", providerName: "error" in target ? null : providerName(config, target.id) };
+}
+
+/** The text of config.toml switched to `mode`: one line commented or
+    uncommented (plus this app's own marker comments), everything else as it was. */
+export function switchCodexMode(text: string, mode: CodexMode): { text: string } | { error: string } {
+  const { bom, lines, config } = load(text);
+  const { id, profile } = effective(config);
+  if ((mode === "api") === (id !== undefined)) return { text }; // already
+
+  const next = [...lines];
+  let expected: Table;
+  if (mode === "oauth") {
+    if (profile !== null) {
+      return { error: `profile "${profile}" in config.toml sets its own model_provider; switch it by hand` };
+    }
+    expected = withProvider(config, undefined);
+    const targets = lines.flatMap((line, index) =>
+      ACTIVE.test(line) && same(tryRead(lines.with(index, commentOut(line))), expected) ? [index] : []);
+    if (targets.length !== 1) {
+      return { error: "can't comment out model_provider safely (is its value spread over several lines?); edit config.toml by hand" };
+    }
+    const [target] = targets;
+    next[target] = commentOut(stripMarker(lines[target]));
+    const others = commentedProviders(next, expected).filter(line => line.index !== target);
+    for (const { index } of others) next[index] = stripMarker(next[index]);
+    if (others.length) next[target] = addMarker(next[target]);
+  } else {
+    const found = commentedProviders(lines, config);
+    const target = restorable(found);
+    if ("error" in target) return target;
+    expected = withProvider(config, target.id);
+    for (const { index } of found) next[index] = stripMarker(next[index]);
+    next[target.index] = uncomment(next[target.index]);
+  }
+
+  // the whole edit, checked once more as Codex will read it
+  if (!same(tryRead(next), expected)) {
+    return { error: "editing config.toml would change more than model_provider; edit it by hand" };
+  }
+  return { text: bom + next.join("\n") };
+}
