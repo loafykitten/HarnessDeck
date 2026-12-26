@@ -71,6 +71,12 @@ function effective(config: Table): { id: string | undefined; profile: string | n
 const apiKeyOnly = (config: Table) => own(config, "forced_login_method") === "api";
 const API_KEY_ONLY = 'forced_login_method = "api" in config.toml keeps Codex on an API key';
 
+/** A provider that takes Codex's own login rather than a key: the file does not
+    say who pays for it, so this app neither labels it nor switches it. */
+const usesLogin = (config: Table, id: string) =>
+  own(own(own(config, "model_providers"), id), "requires_openai_auth") === true;
+const unclear = (id: string) => `provider "${id}" in config.toml uses Codex's login, so the file doesn't say who pays`;
+
 function providerName(config: Table, id: string): string {
   const name = own(own(own(config, "model_providers"), id), "name");
   return typeof name === "string" && name ? name : id;
@@ -89,14 +95,14 @@ function commentedProviders(lines: string[], config: Table): Commented[] {
     if (!COMMENT.test(line)) return [];
     const restored = uncomment(stripMarker(line));
     const id = setting(restored);
-    if (typeof id !== "string" || id === BUILT_IN || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
+    if (typeof id !== "string" || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
     return [{ index, id, marked: MARKERS.test(line) }];
   });
 }
 
 /** The line that switching to the API key would restore. Picking between
     different providers would be picking who gets billed, so it doesn't. */
-function restorable(found: Commented[]): Commented | { error: string } {
+function restorable(found: Commented[], config: Table): Commented | { error: string } {
   const marked = found.filter(line => line.marked);
   const pool = marked.length ? marked : found;
   if (pool.length === 0) return { error: "no commented model_provider line in config.toml to re-enable" };
@@ -104,6 +110,11 @@ function restorable(found: Commented[]): Commented | { error: string } {
     const where = pool.map(line => line.index + 1).join(", ");
     return { error: `several providers are commented out in config.toml (lines ${where}); uncomment the one you want by hand` };
   }
+  const [{ id }] = pool;
+  if (id === BUILT_IN) {
+    return { error: `the provider commented out in config.toml is Codex's own "${BUILT_IN}"; change it by hand` };
+  }
+  if (usesLogin(config, id)) return { error: `${unclear(id)}; change it by hand` };
   return pool[0];
 }
 
@@ -125,10 +136,11 @@ function load(text: string): { bom: string; lines: string[]; config: Table } {
 export function inspectCodexConfig(text: string): { mode: CodexMode; providerName: string | null } {
   const { lines, config } = load(text);
   const { id, builtIn } = effective(config);
+  if (id !== undefined && usesLogin(config, id)) throw new Error(unclear(id));
   if (id !== undefined) return { mode: "api", providerName: providerName(config, id) };
   if (apiKeyOnly(config)) throw new Error(API_KEY_ONLY);
   if (builtIn) return { mode: "oauth", providerName: null };
-  const target = restorable(commentedProviders(lines, config));
+  const target = restorable(commentedProviders(lines, config), config);
   return { mode: "oauth", providerName: "error" in target ? null : providerName(config, target.id) };
 }
 
@@ -138,6 +150,7 @@ export function switchCodexMode(text: string, mode: CodexMode): { text: string }
   const { bom, lines, config } = load(text);
   const { id, profile, builtIn } = effective(config);
   if (mode === "oauth" && apiKeyOnly(config)) return { error: `${API_KEY_ONLY}; change it by hand` };
+  if (id !== undefined && usesLogin(config, id)) return { error: `${unclear(id)}; change it by hand` };
   if ((mode === "api") === (id !== undefined)) return { text }; // already
   if (builtIn) return { error: `config.toml sets model_provider to Codex's own "${BUILT_IN}"; change it by hand` };
 
@@ -162,7 +175,7 @@ export function switchCodexMode(text: string, mode: CodexMode): { text: string }
     if (others.length) next[target] = addMarker(next[target]);
   } else {
     const found = commentedProviders(lines, config);
-    const target = restorable(found);
+    const target = restorable(found, config);
     if ("error" in target) return target;
     expected = withProvider(config, target.id);
     for (const { index } of found) next[index] = stripMarker(next[index]);

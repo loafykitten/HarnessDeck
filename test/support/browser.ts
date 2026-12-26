@@ -44,11 +44,12 @@ export async function openPage(
     problems.push(`blocked WebSocket: ${socket.url()}`);
     void socket.close();
   });
-  const page = await context.newPage();
-  page.setDefaultTimeout(8_000);
-  page.on("request", request => {
+  // on the context, so that pages opened by the page are watched as well
+  context.on("request", request => {
     if (request.redirectedFrom() && elsewhere(new URL(request.url()))) problems.push(`redirected to: ${request.url()}`);
   });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
   page.on("pageerror", error => problems.push(`page error: ${error.message}`));
   page.on("console", message => {
     if (message.type() === "error") problems.push(`console: ${message.text()}`);

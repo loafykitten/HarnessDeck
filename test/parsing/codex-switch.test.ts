@@ -172,7 +172,24 @@ describe("who gets billed", () => {
     const profile = 'profile = "p"\n# model_provider = "acme"\n[profiles.p]\nmodel_provider = "openai"\n';
     expect(inspectCodexConfig(profile)).toEqual({ mode: "oauth", providerName: null });
     expect(refusal(profile, "api")).toContain("by hand");
-    expect(refusal('# model_provider = "openai"\n', "api")).toContain("no commented model_provider line");
+    expect(refusal('# model_provider = "openai"\n', "api")).toContain("by hand");
+  });
+
+  test("a marked built-in provider is not passed over for somebody's key", () => {
+    // what earlier versions left after switching "openai" off
+    const left = `# model_provider = "openai" ${MARK}\n# model_provider = "personal"\n`;
+    expect(refusal(left, "api")).toContain("by hand");
+    expect(inspectCodexConfig(left)).toEqual({ mode: "oauth", providerName: null });
+    expect(refusal(left.replace(` ${MARK}`, ""), "api")).toContain("several providers");
+  });
+
+  test("a provider that uses Codex's login is neither labelled nor switched", () => {
+    const table = '[model_providers.proxy]\nname = "Proxy"\nrequires_openai_auth = true\n';
+    const on = `model_provider = "proxy"\n${table}`;
+    expect(() => inspectCodexConfig(on)).toThrow("doesn't say who pays");
+    for (const mode of ["api", "oauth"] as const) expect(refusal(on, mode)).toContain("doesn't say who pays");
+    expect(refusal(`# ${on}`, "api")).toContain("doesn't say who pays");
+    expect(inspectCodexConfig(`# ${on}`)).toEqual({ mode: "oauth", providerName: null });
   });
 
   test("does not promise the ChatGPT login when the config rules it out", () => {

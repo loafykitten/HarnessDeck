@@ -144,6 +144,12 @@ test("a redirect to somewhere else does not go unnoticed", async () => {
   try {
     const { page, problems } = await openPage(browser, `http://127.0.0.1:${first.port}`);
     expect(problems.join("\n")).toContain(`redirected to: http://127.0.0.1:${other.port}/`);
+    problems.length = 0;
+    await page.goto("about:blank");
+    const popup = page.context().waitForEvent("page");
+    await page.evaluate(url => { window.open(url); }, `http://127.0.0.1:${first.port}/`);
+    await (await popup).waitForLoadState();
+    expect(problems.join("\n")).toContain(`redirected to: http://127.0.0.1:${other.port}/`);
     await page.context().close();
   } finally {
     first.stop(true);
