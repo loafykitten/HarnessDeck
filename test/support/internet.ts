@@ -4,6 +4,8 @@ export interface FakeRoute {
   status?: number;
   headers?: Record<string, string>;
   body?: string;
+  /** Let the request through: for loopback ports a test opened itself. */
+  pass?: boolean;
 }
 
 export const reply = (data: unknown, status = 200, headers: Record<string, string> = {}): FakeRoute =>

@@ -1,5 +1,6 @@
 /** The main screens, clicked through in a real browser against a real server.
     The frontend is the built bundle (`bun run test` builds it first). */
+import "../support/guard"; // first: refuses to run outside a sandbox
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import type { Browser } from "playwright-core";
 import { createSandbox, until, type Sandbox, type ServerProcess } from "../support/sandbox";
@@ -117,4 +118,32 @@ test("the theme is remembered", async () => {
   await page.reload();
   await page.getByRole("heading").first().waitFor();
   expect(await theme()).toBe("aero");
+});
+
+test("a page cannot reach anything but the server under test", async () => {
+  let hits = 0;
+  const other = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req, server) { hits++; return server.upgrade(req) ? undefined : new Response("no"); },
+    websocket: { message() {} },
+  });
+  try {
+    const page = await open();
+    await page.evaluate(async port => {
+      await fetch(`http://127.0.0.1:${port}/`, { mode: "no-cors" }).catch(() => {});
+      await fetch("http://192.0.2.1/").catch(() => {});
+      await new Promise(done => {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}/`);
+        socket.onclose = socket.onerror = done;
+        socket.onopen = done;
+      });
+    }, other.port!);
+    expect(hits).toBe(0);
+    for (const url of [`request: http://127.0.0.1:${other.port}/`, "request: http://192.0.2.1/", `WebSocket: ws://127.0.0.1:${other.port}/`]) {
+      expect(view.problems.join("\n")).toContain(url);
+    }
+    view.problems.length = 0; // expected here, and checked
+  } finally {
+    other.stop(true);
+  }
 });

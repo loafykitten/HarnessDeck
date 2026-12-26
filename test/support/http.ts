@@ -62,3 +62,42 @@ export function upgrade(port: number, path: string, request: RawRequest = {}) {
     },
   });
 }
+
+/** Requests sent one after another over a single connection, the way a browser
+    reuses it. Resolves with each response's status. */
+export function keepAlive(port: number) {
+  const socket = connect(port, "127.0.0.1");
+  let data = Buffer.alloc(0);
+  let wake = () => {};
+  socket.on("data", (chunk: Buffer) => { data = Buffer.concat([data, chunk]); wake(); });
+  socket.on("error", () => wake());
+  socket.on("close", () => wake());
+  const response = async (): Promise<number> => {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      const end = data.indexOf("\r\n\r\n");
+      if (end !== -1) {
+        const head = data.subarray(0, end).toString();
+        const total = end + 4 + Number(head.match(/content-length: (\d+)/i)?.[1] ?? 0);
+        if (data.length >= total) {
+          data = data.subarray(total);
+          return Number(head.split(" ")[1]);
+        }
+      }
+      if (socket.destroyed) throw new Error("the server closed the connection");
+      if (Date.now() > deadline) throw new Error("no response on this connection");
+      await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 100); });
+    }
+  };
+  return {
+    async send(method: string, path: string, type?: string, body?: Uint8Array): Promise<number> {
+      const headers = [`Host: localhost:${port}`];
+      if (type) headers.push(`Content-Type: ${type}`);
+      if (body) headers.push(`Content-Length: ${body.length}`);
+      socket.write(`${method} ${path} HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`);
+      if (body) socket.write(body);
+      return response();
+    },
+    close: () => socket.destroy(),
+  };
+}

@@ -1,7 +1,7 @@
 /** Demo mode: the real app over invented data, for screenshots and showing it
     around. It runs in the same sandbox as the tests (throwaway HOME, private
-    tmux socket, fake CLIs, fake internet), so it cannot show or touch anything
-    of yours.
+    tmux socket, fake CLIs, fake internet), so it is given none of your files,
+    sessions or accounts.
 
     bun run demo                     serve on http://127.0.0.1:4599 until Ctrl-C
     bun run demo --port 5000         …on another port
@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createSandbox, REPO, until } from "../test/support/sandbox";
 import { launchBrowser, openPage } from "../test/support/browser";
+import { lockCheckout } from "../test/support/lock";
 import { DEMO_TZ, populate, seed } from "./demo/data";
 
 const args = process.argv.slice(2);
@@ -17,6 +18,7 @@ const screenshots = args.includes("--screenshots");
 const portFlag = args.indexOf("--port");
 const port = portFlag === -1 ? (screenshots ? undefined : 4599) : Number(args[portFlag + 1]);
 
+const unlock = await lockCheckout();
 const build = Bun.spawnSync([process.execPath, "run", "build:web"], { cwd: REPO, stdout: "ignore", stderr: "inherit" });
 if (build.exitCode !== 0) process.exit(build.exitCode ?? 1);
 
@@ -66,11 +68,10 @@ try {
   if (screenshots) {
     await capture(server.base);
   } else {
+    unlock(); // the build is done; a test run may go ahead while this serves
     console.log(`Demo mode, all data invented → ${server.base}  (Ctrl-C to stop)`);
-    await new Promise<void>(resolve => {
-      process.once("SIGINT", () => resolve());
-      process.once("SIGTERM", () => resolve());
-    });
+    // until interrupted, which clears the sandbox away
+    await server.exited;
   }
 } finally {
   await box.destroy();

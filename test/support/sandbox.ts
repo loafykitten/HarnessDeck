@@ -1,12 +1,15 @@
 /** A throwaway world for HarnessDeck: its own HOME, fake agent CLIs, its own
-    tmux socket and no route to the internet. Tests and demo mode both run the
-    real server inside one, so neither can touch the user's files or sessions. */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+    tmux socket and a fake internet. Tests and demo mode both run the real
+    server inside one. It is not an OS sandbox: it works by handing the server
+    nothing that points at the user's files, sessions or accounts. */
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
+import { SANDBOX_MARKER } from "./guard-marker";
+import { onInterrupt } from "./interrupt";
 import { defaultRoutes, type FakeRoute } from "./internet";
 
 export const REPO = join(import.meta.dir, "..", "..");
@@ -52,6 +55,7 @@ export async function until<T>(
 }
 
 export interface ServerProcess {
+  pid: number;
   port: number;
   base: string;
   /** Everything the server printed, for failure messages. */
@@ -71,6 +75,11 @@ export interface Sandbox {
   env: Record<string, string>;
   /** Internet requests made by subprocesses (they are refused). */
   violations: string[];
+  /** Every refused request so far, forgetting them: for tests that cause one. */
+  takeViolations(): string[];
+  /** Let the server under test fetch from a loopback port the test opened. */
+  allowLoopback(port: number): void;
+  /** `path` is inside the sandbox, or this throws. */
   write(path: string, content: string | Uint8Array): string;
   read(path: string): string | null;
   /** Replace the fake internet's answer for a URL prefix. */
@@ -84,7 +93,11 @@ export interface Sandbox {
   /** A project under ~/Developer; with `git`, one commit on main. */
   project(name: string, files?: Record<string, string>, opts?: { git?: boolean }): string;
   git(cwd: string, ...args: string[]): string;
-  start(opts?: { port?: number; env?: Record<string, string>; listenAsDefaultPort?: boolean }): Promise<ServerProcess>;
+  start(opts?: {
+    port?: number; env?: Record<string, string>; listenAsDefaultPort?: boolean;
+    /** Where the server is started from. Defaults to the repository. */
+    cwd?: string;
+  }): Promise<ServerProcess>;
   /** Kill everything and delete the sandbox. Throws if anything tried to reach the internet. */
   destroy(): Promise<void>;
 }
@@ -106,6 +119,15 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
   const routesPath = join(root, "routes.json");
   const requestLog = join(root, "requests.jsonl");
   const netLog = join(root, "violations.log");
+  const token = crypto.randomUUID();
+  writeFileSync(join(root, SANDBOX_MARKER), token);
+
+  const children = new Set<Subprocess>();
+  const forget = onInterrupt(() => {
+    for (const child of children) child.kill("SIGKILL");
+    if (existsSync(socket)) Bun.spawnSync([tmux, "-S", socket, "kill-server"]);
+    rmSync(root, { recursive: true, force: true });
+  });
   for (const dir of [home, bin, tmp, join(home, "Developer"), join(home, ".fake")]) {
     mkdirSync(dir, { recursive: true });
   }
@@ -119,7 +141,9 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     writeFileSync(target, readFileSync(join(SUPPORT, "fakes", name)));
     chmodSync(target, 0o755);
   }
-  symlinkSync(process.execPath, join(bin, "bun"));
+  // a repository's .env must not reach anything running in here
+  writeFileSync(join(bin, "bun"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' --no-env-file "$@"\n`);
+  chmodSync(join(bin, "bun"), 0o755);
 
   const violations: string[] = [];
   // Anything a subprocess (git, curl, a CLI) sends off-machine goes to the
@@ -145,6 +169,10 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     LANG: "en_US.UTF-8",
     SHELL: "/bin/sh",
     HD_SANDBOX: root,
+    HD_SANDBOX_TOKEN: token,
+    // the app's path overrides, pinned so nothing else can set them
+    HD_CODEX_CONFIG: join(home, ".codex", "config.toml"),
+    HARNESSDECK_SESSIONS_PATH: join(home, ".config", "harnessdeck", "sessions.json"),
     HD_SUPPORT: SUPPORT,
     HD_TMUX_REAL: tmux,
     HD_TMUX_SOCKET: socket,
@@ -178,6 +206,20 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     return { ok: result.exitCode === 0, out: result.stdout.toString() };
   };
 
+  /** `path` relative to HOME, refused if it lands outside the sandbox, by name
+      or through a link. */
+  const inside = (path: string) => {
+    const full = resolve(home, path);
+    let existing = full;
+    while (!existsSync(existing)) existing = dirname(existing);
+    for (const candidate of [full, realpathSync(existing)]) {
+      if (candidate !== root && !candidate.startsWith(root + sep)) {
+        throw new Error(`refusing to write outside the sandbox: ${path}`);
+      }
+    }
+    return full;
+  };
+
   const git = (cwd: string, ...args: string[]) => {
     const result = Bun.spawnSync(["git", ...args], { cwd, env });
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -190,14 +232,22 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     dev: join(home, "Developer"),
     env,
     violations,
+    takeViolations() {
+      const found = [...violations.splice(0), ...lines(netLog)];
+      rmSync(netLog, { force: true });
+      return found;
+    },
+    allowLoopback(port) {
+      for (const host of ["127.0.0.1", "localhost"]) sandbox.route(`http://${host}:${port}/`, { pass: true });
+    },
     write(path, content) {
-      const full = path.startsWith("/") ? path : join(home, path);
+      const full = inside(path);
       mkdirSync(dirname(full), { recursive: true });
       writeFileSync(full, content);
       return full;
     },
     read(path) {
-      const full = path.startsWith("/") ? path : join(home, path);
+      const full = resolve(home, path);
       return existsSync(full) ? readFileSync(full, "utf8") : null;
     },
     route(prefix, response) {
@@ -217,7 +267,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     tmux: runTmux,
     git,
     project(name, files = {}, projectOpts = {}) {
-      const dir = join(home, "Developer", name);
+      const dir = inside(join("Developer", name));
       mkdirSync(dir, { recursive: true });
       for (const [path, content] of Object.entries(files)) sandbox.write(join(dir, path), content);
       if (projectOpts.git) {
@@ -230,9 +280,9 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     async start(startOpts = {}) {
       const port = startOpts.port ?? await freePort();
       const child: Subprocess<"ignore", "pipe", "pipe"> = Bun.spawn(
-        [process.execPath, "--preload", join(SUPPORT, "server-preload.ts"), join(REPO, "server", "index.ts")],
+        [process.execPath, "--no-env-file", "--preload", join(SUPPORT, "server-preload.ts"), join(REPO, "server", "index.ts")],
         {
-          cwd: REPO,
+          cwd: startOpts.cwd ?? REPO,
           env: {
             ...env,
             // listenAsDefaultPort: the app believes it is on 4553 (which turns
@@ -247,6 +297,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
           stderr: "pipe",
         },
       );
+      children.add(child);
       let output = "";
       const drain = async (stream: ReadableStream<Uint8Array>) => {
         const decoder = new TextDecoder();
@@ -256,6 +307,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
       void drain(child.stderr);
       const base = `http://127.0.0.1:${port}`;
       const serverProcess: ServerProcess = {
+        pid: child.pid,
         port,
         base,
         output: () => output,
@@ -263,6 +315,7 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
         async stop(signal = "SIGKILL") {
           child.kill(signal);
           await child.exited;
+          children.delete(child);
           servers.delete(serverProcess);
         },
         fetch: (path, init) => fetch(base + path, init),
@@ -294,12 +347,14 @@ export async function createSandbox(opts: SandboxOptions = {}): Promise<Sandbox>
     },
     async destroy() {
       for (const server of [...servers]) await server.stop();
+      for (const child of children) child.kill("SIGKILL");
       runTmux("kill-server");
       proxy.close();
       const reached = [...violations, ...lines(netLog)];
       await rm(root, { recursive: true, force: true });
+      forget();
       if (reached.length) {
-        throw new Error(`something tried to reach the internet:\n${reached.join("\n")}`);
+        throw new Error(`something tried to reach the internet or an unexpected local port:\n${reached.join("\n")}`);
       }
     },
   };

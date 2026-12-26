@@ -1,5 +1,5 @@
-/** A headless Chromium that cannot leave the machine, and remembers anything a
-    page tried or logged that it shouldn't have. */
+/** A headless Chromium whose pages can reach only the server under test, and
+    which remembers anything a page tried or logged that it shouldn't have. */
 import { chromium, type Browser, type Page } from "playwright-core";
 
 export async function launchBrowser(): Promise<Browser> {
@@ -27,19 +27,27 @@ export async function openPage(
   viewport = { width: 1440, height: 900 },
   timezoneId?: string,
 ): Promise<WatchedPage> {
-  const context = await browser.newContext({ viewport, timezoneId, reducedMotion: "reduce" });
+  const context = await browser.newContext({
+    viewport, timezoneId, reducedMotion: "reduce",
+    serviceWorkers: "block", // their requests would not pass through the routes below
+  });
+  const problems: string[] = [];
+  const { host } = new URL(base);
+  // other hosts and other local ports alike are stopped before they are reached
+  const elsewhere = (url: URL) => url.host !== host && !["data:", "blob:"].includes(url.protocol);
+  await context.route(elsewhere, route => {
+    problems.push(`blocked request: ${route.request().url()}`);
+    return route.abort();
+  });
+  await context.routeWebSocket(elsewhere, socket => {
+    problems.push(`blocked WebSocket: ${socket.url()}`);
+    void socket.close();
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
-  const problems: string[] = [];
   page.on("pageerror", error => problems.push(`page error: ${error.message}`));
   page.on("console", message => {
     if (message.type() === "error") problems.push(`console: ${message.text()}`);
-  });
-  page.on("request", request => {
-    const url = new URL(request.url());
-    if (!["data:", "blob:"].includes(url.protocol) && url.hostname !== "127.0.0.1") {
-      problems.push(`left the machine: ${url}`);
-    }
   });
   await page.goto(base);
   return { page, problems };

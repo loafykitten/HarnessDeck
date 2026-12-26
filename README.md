@@ -13,7 +13,7 @@ A personal control center for your coding-agent harnesses — [Claude Code](http
 The home screen greets you by name, with your local weather and a whimsical one-liner written fresh each hour by Claude itself. Below that:
 
 - **Usage at a glance** — how much of your current 5-hour window and weekly allowance you've used, when each resets, and how many tokens you've burned this billing cycle (with the equivalent API price, so you can see what the subscription is saving you).
-- **Codex card** — Codex gets its own usage strip, with a toggle between **API-key mode** (spend + tokens, billed pay-as-you-go) and **ChatGPT OAuth mode** (5-hour/weekly rate-limit windows, like Claude's). The toggle isn't just cosmetic: it rewrites `~/.codex/config.toml`, commenting or uncommenting the `model_provider` line so Codex actually switches auth.
+- **Codex card** — Codex gets its own usage strip, with a toggle between **API-key mode** (spend + tokens, billed pay-as-you-go) and **ChatGPT OAuth mode** (5-hour/weekly rate-limit windows, like Claude's). The toggle isn't just cosmetic: it rewrites `~/.codex/config.toml`, commenting or uncommenting the `model_provider` line so Codex actually switches auth. Because this decides who pays, the file is only written if it parses to the same config with just that setting changed; if not (a value spread over several lines, two different providers commented out, invalid TOML) the app says why and leaves it alone.
 - **Plan card** — your subscription tier and renewal date.
 - **Active sessions** — every agent session currently running, with a live idle/working status and its harness. One click drops you into its terminal.
 - **Projects** — every folder in `~/Developer`, with recent activity and running-session counts.
@@ -73,7 +73,13 @@ bun run check                           # types
 bun run test                            # everything; `bun run test guard` filters
 ```
 
-Needs `tmux` (or `HD_TEST_TMUX=/path/to/tmux`). Use `bun run test`, not `bun test`: it starts the suite with a throwaway `HOME`, and every server under test gets its own temporary home, fake `claude`/`codex`/`ccusage`/Keychain commands, a private tmux socket and a fake internet. A request to anything that isn't faked fails the run, so your files, sessions and accounts are never touched and nothing is billed.
+Needs `tmux` (or `HD_TEST_TMUX=/path/to/tmux`). Use `bun run test`, not `bun test`: it starts the suite with a throwaway `HOME`, and every test file refuses to run without one. Each server under test gets its own temporary home, fake `claude`/`codex`/`ccusage`/Keychain commands, a private tmux socket and a fake internet, and no `.env` file is loaded into it.
+
+What that enforces, and what it doesn't:
+
+- The server's `fetch` calls are answered by the fake internet or refused before connecting, loopback included (except ports a test opened itself). Claude chats are pointed at the fake `claude`, not the program bundled with the Agent SDK. Pages in the test browser can reach only the server under test.
+- Other programs the server starts, such as `git`, get a proxy that records and refuses, which stops anything that honours proxy settings. This is not an OS sandbox: it keeps tests away from your files, sessions and accounts by never pointing anything at them, not by making them unreachable.
+- Interrupting a run clears its sandboxes and tmux servers (`kill -9` can't be caught). Runs from the same checkout take turns, because they share `web/dist`.
 
 | Folder | Covers |
 |--------|--------|
@@ -82,10 +88,11 @@ Needs `tmux` (or `HD_TEST_TMUX=/path/to/tmux`). Use `bun run test`, not `bun tes
 | `test/sessions` | terminal sessions on real tmux, restarts, chat, git worktrees |
 | `test/parsing` | usage windows, token and cost totals, transcript and rollout parsing, config editing, feeds |
 | `test/web`, `test/e2e` | frontend logic, and the main screens in headless Chromium |
+| `test/runner` | the sandbox itself: what it refuses, and what an interrupted run leaves |
 
 ## Demo mode
 
-`bun run demo` serves the app at `http://127.0.0.1:4599` over invented projects, sessions and usage numbers, in the same sandbox as the tests, for screenshots or showing it around. `bun run demo:screenshots` rewrites [`docs/screenshots/demo/`](docs/screenshots/demo/). Chat works with Codex only in demo mode.
+`bun run demo` serves the app at `http://127.0.0.1:4599` over invented projects, sessions and usage numbers, in the same sandbox as the tests (with the limits above), for screenshots or showing it around. `bun run demo:screenshots` rewrites [`docs/screenshots/demo/`](docs/screenshots/demo/). Chat works with Codex only in demo mode.
 
 ## A note on security
 

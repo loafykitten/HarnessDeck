@@ -1,12 +1,5 @@
-import { homedir } from "node:os";
+import "./support/guard";
 import { plugin } from "bun";
-
-const root = process.env.HD_SANDBOX;
-if (!root || !homedir().startsWith(root)) {
-  // without this, imported server modules would read the real ~/.claude
-  console.error("\nRun the tests with `bun run test`, which sets up a throwaway HOME.\n");
-  process.exit(1);
-}
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {

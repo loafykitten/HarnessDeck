@@ -4,6 +4,7 @@ printf 'claude\t%s\t%s\n' "$PWD" "$(printf '%s' "$*" | tr '\n\t' '  ')" >> "$HOM
 case "$1" in
   --version) echo "2.0.0 (Claude Code)"; exit 0 ;;
   update) echo "claude is up to date"; exit 0 ;;
+  --output-format) echo "Claude chat is not available in this sandbox" >&2; exit 1 ;;
   -p)
     case "$2" in
       *"scaffolding a Claude Code skill"*)
