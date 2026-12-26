@@ -94,6 +94,24 @@ describe("into a chat", () => {
     expect((await toChat(new Uint8Array(5 * MB + 1))).status).toBe(413);
   });
 
+  test("a refused upload does not leave the connection stuck for the next request", async () => {
+    // the browser reuses one connection; unfixed, the request after a refusal
+    // hangs about nine times in ten
+    const tooBig = new Uint8Array(6 * MB);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      for (const [path, type] of [
+        [`/api/chat/sessions/${chat}/image`, "image/png"],
+        [`/api/chat/sessions/${chat}/image`, "text/plain"],
+        ["/api/sessions/cc-nope--x/image", "image/png"],
+      ]) {
+        expect((await upload(path, tooBig, type)).status).toBeGreaterThanOrEqual(400);
+        const next = await server.fetch("/api/harnesses", { method: "GET", signal: AbortSignal.timeout(2_000) });
+        expect(next.status).toBe(200);
+        await next.text();
+      }
+    }
+  });
+
   test("serves nothing that is not a chat paste", async () => {
     // terminal paste names are just a timestamp, so they must stay unreachable
     const terminal = (await toTerminal(PNG)).body.path!;

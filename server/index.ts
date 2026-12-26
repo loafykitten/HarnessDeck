@@ -1,4 +1,4 @@
-import type { ServerWebSocket, WebSocketHandler } from "bun";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { err, json, rejectUntrustedRequest, serveStatic, type RouteHandler } from "./http";
 import { hasSession, reconcilePersistedSessions } from "./terminal/sessions";
 import { terminalRoutes } from "./terminal/routes";
@@ -72,48 +72,56 @@ const server = Bun.serve<WsData>({
   idleTimeout: 60,
 
   async fetch(req, server) {
-    const rejected = rejectUntrustedRequest(req.headers, allowedHosts);
-    if (rejected) {
-      console.warn(`[403 ${req.method}] ${rejected}`);
-      return err(rejected, 403);
-    }
-
-    const url = new URL(req.url);
-    const { pathname } = url;
-
-    try {
-      // ---- WebSocket: terminal attach ----
-      const wsMatch = pathname.match(/^\/ws\/session\/([^/]+)$/);
-      if (wsMatch) {
-        const sessionId = decodeURIComponent(wsMatch[1]);
-        if (!(await hasSession(sessionId))) return err("no such session", 404);
-        if (server.upgrade(req, { data: { sessionId } })) return undefined as unknown as Response;
-        return err("websocket upgrade failed", 400);
-      }
-
-      const chatMatch = pathname.match(/^\/ws\/chat\/([^/]+)$/);
-      if (chatMatch) {
-        const chatId = decodeURIComponent(chatMatch[1]);
-        if (!(await hasChatSession(chatId))) return err("no such chat session", 404);
-        if (server.upgrade(req, { data: { chatId } })) return undefined as unknown as Response;
-        return err("websocket upgrade failed", 400);
-      }
-
-      for (const route of routes) {
-        const res = await route(req, url);
-        if (res) return res;
-      }
-      if (pathname.startsWith("/api/") || pathname.startsWith("/ws/")) return err("not found", 404);
-      return serveStatic(req, pathname);
-    } catch (e) {
-      if (e instanceof URIError) return err("malformed URL", 400);
-      console.error(`[${req.method} ${pathname}]`, e);
-      return err(e instanceof Error ? e.message : "internal error", 500);
-    }
+    const response = await handle(req, server);
+    // Bun wedges a kept-alive connection when a response leaves the request
+    // body unread (a refused upload): the browser's next request on it hangs.
+    if (req.body && !req.bodyUsed) await req.body.pipeTo(new WritableStream()).catch(() => {});
+    return response;
   },
 
   websocket,
 });
+
+async function handle(req: Request, server: Server<WsData>): Promise<Response> {
+  const rejected = rejectUntrustedRequest(req.headers, allowedHosts);
+  if (rejected) {
+    console.warn(`[403 ${req.method}] ${rejected}`);
+    return err(rejected, 403);
+  }
+
+  const url = new URL(req.url);
+  const { pathname } = url;
+
+  try {
+    // ---- WebSocket: terminal attach ----
+    const wsMatch = pathname.match(/^\/ws\/session\/([^/]+)$/);
+    if (wsMatch) {
+      const sessionId = decodeURIComponent(wsMatch[1]);
+      if (!(await hasSession(sessionId))) return err("no such session", 404);
+      if (server.upgrade(req, { data: { sessionId } })) return undefined as unknown as Response;
+      return err("websocket upgrade failed", 400);
+    }
+
+    const chatMatch = pathname.match(/^\/ws\/chat\/([^/]+)$/);
+    if (chatMatch) {
+      const chatId = decodeURIComponent(chatMatch[1]);
+      if (!(await hasChatSession(chatId))) return err("no such chat session", 404);
+      if (server.upgrade(req, { data: { chatId } })) return undefined as unknown as Response;
+      return err("websocket upgrade failed", 400);
+    }
+
+    for (const route of routes) {
+      const res = await route(req, url);
+      if (res) return res;
+    }
+    if (pathname.startsWith("/api/") || pathname.startsWith("/ws/")) return err("not found", 404);
+    return serveStatic(req, pathname);
+  } catch (e) {
+    if (e instanceof URIError) return err("malformed URL", 400);
+    console.error(`[${req.method} ${pathname}]`, e);
+    return err(e instanceof Error ? e.message : "internal error", 500);
+  }
+}
 
 console.log(`HarnessDeck → http://localhost:${server.port} (loopback only)`);
 if (PORT === 4553) {
