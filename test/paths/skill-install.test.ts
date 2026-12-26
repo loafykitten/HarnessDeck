@@ -142,8 +142,9 @@ describe("from a zip", () => {
 
   test("a link through one that climbs out and back is removed with it", async () => {
     // "hop" resolves inside today but not once moved, so it goes; the links
-    // through it looked fine until it did, whichever order they were read in
-    const through = ["a", "b", "c", "x", "y", "z"];
+    // through it looked fine until it did. Folders come back in no useful
+    // order, so enough names that some are bound to be read before "hop"
+    const through = Array.from({ length: 40 }, (_, i) => `via-${i}`);
     const res = await installZip([
       { name: "s/SKILL.md", content: manifest("s") },
       { name: "s/hop", linkTo: "../s/SKILL.md" },
