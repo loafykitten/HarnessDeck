@@ -165,6 +165,13 @@ describe("who gets billed", () => {
     expect(read(on)).toEqual({ model_provider: "acme", model: "m" });
   });
 
+  test("a value that goes on past its line is refused, even if the rest looks like comments", () => {
+    // commenting out the first line alone would leave a file that parses, and
+    // switching back would not give the same provider
+    const config = 'model_provider = """\n# model_provider = "e" # harnessdeck: was active\n# """\n';
+    expect(refusal(config, "oauth")).toContain("edit config.toml by hand");
+  });
+
   test.each([
     ["duplicate keys", '"model_provider" = "a"\nmodel_provider = "b"\n'],
     ["a duplicate table", "[a]\n[a]\n"],

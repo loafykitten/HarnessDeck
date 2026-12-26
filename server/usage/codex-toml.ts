@@ -37,6 +37,10 @@ const isTable = (value: unknown): value is Table => typeof value === "object" &&
 const own = (table: unknown, key: string): unknown =>
   isTable(table) && Object.hasOwn(table, key) ? table[key] : undefined;
 
+/** The provider a line sets, when it is a whole setting by itself. A line that
+    merely opens a longer value is never one to comment or uncomment. */
+const setting = (line: string): unknown => own(tryRead([line.replace(/\r$/, "")]), "model_provider");
+
 /** `config` with the top-level provider set to `id`, or absent. */
 function withProvider(config: Table, id: string | undefined): Table {
   const next = { ...config };
@@ -75,9 +79,9 @@ interface Commented {
 function commentedProviders(lines: string[], config: Table): Commented[] {
   return lines.flatMap((line, index) => {
     if (!COMMENTED.test(line)) return [];
-    const next = tryRead(lines.with(index, uncomment(stripMarker(line))));
-    const id = own(next, "model_provider");
-    if (typeof id !== "string" || !same(next, withProvider(config, id))) return [];
+    const restored = uncomment(stripMarker(line));
+    const id = setting(restored);
+    if (typeof id !== "string" || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
     return [{ index, id, marked: MARKERS.test(line) }];
   });
 }
@@ -133,7 +137,9 @@ export function switchCodexMode(text: string, mode: CodexMode): { text: string }
     }
     expected = withProvider(config, undefined);
     const targets = lines.flatMap((line, index) =>
-      ACTIVE.test(line) && same(tryRead(lines.with(index, commentOut(line))), expected) ? [index] : []);
+      ACTIVE.test(line) && setting(line) === id && same(tryRead(lines.with(index, commentOut(line))), expected)
+        ? [index]
+        : []);
     if (targets.length !== 1) {
       return { error: "can't comment out model_provider safely (is its value spread over several lines?); edit config.toml by hand" };
     }
