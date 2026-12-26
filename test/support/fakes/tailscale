@@ -1,0 +1,5 @@
+#!/bin/sh
+printf 'tailscale\t%s\t%s\n' "$PWD" "$*" >> "$HOME/.fake/calls.log"
+[ -f "$HOME/.fake/tailscale.json" ] || exit 1
+[ "$1" = status ] && cat "$HOME/.fake/tailscale.json"
+exit 0

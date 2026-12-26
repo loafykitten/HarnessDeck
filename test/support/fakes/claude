@@ -1,0 +1,17 @@
+#!/bin/sh
+mkdir -p "$HOME/.fake"
+printf 'claude\t%s\t%s\n' "$PWD" "$(printf '%s' "$*" | tr '\n\t' '  ')" >> "$HOME/.fake/calls.log"
+case "$1" in
+  --version) echo "2.0.0 (Claude Code)"; exit 0 ;;
+  update) echo "claude is up to date"; exit 0 ;;
+  -p)
+    case "$2" in
+      *"scaffolding a Claude Code skill"*)
+        case "$2" in *MAKE-IT-FAIL*) exit 1 ;; esac
+        printf -- '---\nname: generated\ndescription: made by the fake\n---\nbody\n' > SKILL.md ;;
+      *) if [ -f "$HOME/.fake/whimsy" ]; then cat "$HOME/.fake/whimsy"; else echo "the fake kettle is on ✦"; fi ;;
+    esac
+    exit 0 ;;
+esac
+if [ -f "$PWD/.screen" ]; then cat "$PWD/.screen"; else echo "fake claude ready"; fi
+exec cat
