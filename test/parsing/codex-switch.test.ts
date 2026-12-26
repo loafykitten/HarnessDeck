@@ -151,8 +151,6 @@ describe("who gets billed", () => {
     ["nothing is commented out", 'model = "m"\n'],
     ["the line is in a table", '[profiles.p]\n# model_provider = "p"\n'],
     ["the line is in a string", 'x = """\n# model_provider = "p"\n"""\n'],
-    ["the commented line is half a value", '# model_provider = """\nmodel = "m"\n'],
-    ["the commented value is not a string", "# model_provider = 3\n"],
   ])("has nothing to restore when %s", (_, config) => {
     expect(refusal(config, "api")).toContain("no commented model_provider line");
   });
@@ -201,10 +199,53 @@ describe("who gets billed", () => {
   test("a commented line that would swallow other settings is not restored", () => {
     // uncommented, this opens a string that eats the next line
     const trap = '# model_provider = """\nmodel = "m"\n# """\n';
-    expect(refusal(trap, "api")).toContain("no commented model_provider line");
+    expect(refusal(trap, "api")).toContain("can't read the provider");
     expect(inspectCodexConfig(trap)).toEqual({ mode: "oauth", providerName: null });
-    const on = switched(`# model_provider = "acme"\n${trap}`, "api");
+    expect(refusal(`# model_provider = "acme"\n${trap}`, "api")).toContain("several providers");
+    const on = switched(`# model_provider = "acme" ${MARK}\n${trap}`, "api");
     expect(read(on)).toEqual({ model_provider: "acme", model: "m" });
+  });
+
+  test.each(["# model_provider = 3", '# model_provider = """', "# model_provider = <yours>"])(
+    "a commented value it cannot read is not guessed at: %s", line => {
+      expect(refusal(`${line}\n`, "api")).toContain("can't read the provider");
+      expect(refusal(`${line}\n# model_provider = "acme"\n`, "api")).toContain("several providers");
+      roundTrip(`${line}\nmodel_provider = "acme"\n`, "acme"); // the one that was on is still known
+    });
+
+  test("never picks one of several providers, however they are commented out", () => {
+    // checked by brute force: uncomment every run of comment lines and see what the parser makes of it
+    const pieces = [
+      '# model_provider = "a"', "# 'model_provider' = 'b'", '# "model\\u005fprovider" = "c"', '# "model_provider" = """',
+      '# d"""', "# model_provider = '''", "# e'''", '#model_provider="a"', "# a note", '# """', 'model = "m"', "",
+      `# model_provider = "b" ${MARK}`, "[profiles.p]", 'x = """', '"""', '# model_provider = "openai"',
+    ];
+    let seed = 7;
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const parsed = (lines: string[]) => { try { return read(lines.join("\n")); } catch { return null; } };
+    let switches = 0;
+    let refusals = 0;
+    for (let round = 0; round < 6_000; round++) {
+      const lines = Array.from({ length: 1 + pick(6) }, () => pieces[pick(pieces.length)]);
+      const config = parsed(lines);
+      if (!config || lines.some(line => line.includes(MARK))) continue;
+      const possible = new Set<unknown>();
+      for (let from = 0; from < lines.length; from++) {
+        for (let to = from; to < lines.length && lines[to].startsWith("#"); to++) {
+          const tried = parsed(lines.map((line, i) => i >= from && i <= to ? line.replace(/^# ?/, "") : line));
+          if (tried?.model_provider === undefined) continue;
+          const { model_provider, ...rest } = tried;
+          if (Bun.deepEquals(rest, config, true)) possible.add(model_provider);
+        }
+      }
+      const result = switchCodexMode(lines.join("\n"), "api");
+      if ("error" in result) { refusals++; continue; }
+      switches++;
+      expect([...possible]).toEqual([provider(result.text)]);
+      expect(without(result.text)).toEqual(config);
+    }
+    expect(switches).toBeGreaterThan(300);
+    expect(refusals).toBeGreaterThan(300);
   });
 
   test("a value that goes on past its line is refused, even if the rest looks like comments", () => {

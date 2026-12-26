@@ -82,27 +82,36 @@ function providerName(config: Table, id: string): string {
   return typeof name === "string" && name ? name : id;
 }
 
+/** Whether a line starts to set the provider, whatever becomes of its value. */
+const namesProvider = (line: string) =>
+  own(tryRead([`${line.split("=", 1)[0]}= 0`]), "model_provider") !== undefined;
+
 interface Commented {
   index: number;
-  id: string;
+  /** Null when the line is not a whole setting by itself: its value may go on
+      in the comments below, so there is no telling what it names. */
+  id: string | null;
   marked: boolean;
 }
 
-/** Commented-out lines that, uncommented, would set the top-level provider and
-    change nothing else. `config` must have no top-level provider. */
+/** Commented-out lines that set the top-level provider, or start to. `config`
+    must have no top-level provider. */
 function commentedProviders(lines: string[], config: Table): Commented[] {
   return lines.flatMap((line, index) => {
     if (!COMMENT.test(line)) return [];
     const restored = uncomment(stripMarker(line));
+    if (!restored.includes("=") || !namesProvider(restored)) return [];
+    // not inside a table or a longer value: a setting put here is a top-level one
+    if (!same(tryRead(lines.with(index, 'model_provider = "x"')), withProvider(config, "x"))) return [];
     const id = setting(restored);
-    if (typeof id !== "string" || !same(tryRead(lines.with(index, restored)), withProvider(config, id))) return [];
-    return [{ index, id, marked: MARKERS.test(line) }];
+    const whole = typeof id === "string" && same(tryRead(lines.with(index, restored)), withProvider(config, id));
+    return [{ index, id: whole ? id : null, marked: MARKERS.test(line) }];
   });
 }
 
 /** The line that switching to the API key would restore. Picking between
     different providers would be picking who gets billed, so it doesn't. */
-function restorable(found: Commented[], config: Table): Commented | { error: string } {
+function restorable(found: Commented[], config: Table): { index: number; id: string } | { error: string } {
   const marked = found.filter(line => line.marked);
   const pool = marked.length ? marked : found;
   if (pool.length === 0) return { error: "no commented model_provider line in config.toml to re-enable" };
@@ -110,12 +119,15 @@ function restorable(found: Commented[], config: Table): Commented | { error: str
     const where = pool.map(line => line.index + 1).join(", ");
     return { error: `several providers are commented out in config.toml (lines ${where}); uncomment the one you want by hand` };
   }
-  const [{ id }] = pool;
+  const [{ index, id }] = pool;
+  if (id === null) {
+    return { error: `can't read the provider commented out on line ${index + 1} of config.toml; uncomment it by hand` };
+  }
   if (id === BUILT_IN) {
     return { error: `the provider commented out in config.toml is Codex's own "${BUILT_IN}"; change it by hand` };
   }
   if (usesLogin(config, id)) return { error: `${unclear(id)}; change it by hand` };
-  return pool[0];
+  return { index, id };
 }
 
 function load(text: string): { bom: string; lines: string[]; config: Table } {
