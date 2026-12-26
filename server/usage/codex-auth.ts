@@ -15,19 +15,52 @@ export interface CodexConfig {
   providerName: string | null;
 }
 
-/** Top-level TOML keys can only appear before the first [section] header,
-    so scope the match to that prefix — `model_provider` inside a section
-    (or in a comment elsewhere) must not count. */
-function topLevel(text: string): string {
-  const i = text.search(/^\s*\[/m);
-  return i === -1 ? text : text.slice(0, i);
+/** The lines that can hold a top-level key, live or commented out: those
+    before the first [table] that do not continue a multi-line string or array. */
+function topLevelLines(text: string): { start: number; line: string }[] {
+  const lines: { start: number; line: string }[] = [];
+  let quote = ""; // the delimiter of an open multi-line string
+  let depth = 0;  // open brackets of a multi-line array or inline table
+  let start = 0;
+  for (const line of text.split("\n")) {
+    if (!quote && depth === 0) {
+      if (/^\s*\[/.test(line)) break;
+      lines.push({ start, line });
+    }
+    for (const [token] of line.matchAll(/\\.|"""|\'\'\'|"(?:\\.|[^"\\])*"|'[^']*'|[#[\]{}]|./g)) {
+      if (quote) {
+        if (token === quote) quote = "";
+      } else if (token === '"""' || token === "'''") quote = token;
+      else if (token === "#") break;
+      else if (token === "[" || token === "{") depth++;
+      else if (token === "]" || token === "}") depth--;
+    }
+    start += line.length + 1;
+  }
+  return lines;
+}
+
+const ACTIVE = /^[ \t]*model_provider[ \t]*=/;
+const COMMENTED = /^[ \t]*#[ \t]*model_provider[ \t]*=/;
+/** Added when other commented-out providers exist, so switching back restores
+    the one that was in use rather than whichever comes first. */
+const WAS_ACTIVE = " # harnessdeck: was active";
+
+function providerLines(text: string) {
+  const lines = topLevelLines(text);
+  const commented = lines.filter(l => COMMENTED.test(l.line));
+  return {
+    active: lines.find(l => ACTIVE.test(l.line)),
+    commented,
+    restorable: commented.find(l => l.line.includes(WAS_ACTIVE)) ?? commented[0],
+  };
 }
 
 export async function getCodexConfig(): Promise<CodexConfig> {
   const text = await Bun.file(CONFIG_TOML).text().catch(() => "");
-  const head = topLevel(text);
-  const mode = /^[ \t]*model_provider[ \t]*=/m.test(head) ? "api" : "oauth";
-  const id = head.match(/^[ \t]*(?:#[ \t]*)?model_provider[ \t]*=[ \t]*"([^"]+)"/m)?.[1];
+  const { active, restorable } = providerLines(text);
+  const mode = active ? "api" : "oauth";
+  const id = (active ?? restorable)?.line.match(/=[ \t]*["']([^"']+)["']/)?.[1];
   if (!id) return { mode, providerName: null };
   let inSection = false;
   for (const line of text.split("\n")) {
@@ -51,19 +84,14 @@ export async function setCodexMode(mode: CodexMode):
   Promise<{ mode: CodexMode; configText: string } | { error: string }> {
   const text = await Bun.file(CONFIG_TOML).text().catch(() => null);
   if (text === null) return { error: `cannot read ${CONFIG_TOML}` };
-  const head = topLevel(text);
-  let newHead: string;
-  if (mode === "oauth") {
-    if (!/^[ \t]*model_provider[ \t]*=/m.test(head)) return { mode, configText: text }; // already
-    newHead = head.replace(/^([ \t]*)(model_provider[ \t]*=)/m, "$1# $2");
-  } else {
-    if (/^[ \t]*model_provider[ \t]*=/m.test(head)) return { mode, configText: text }; // already
-    if (!/^[ \t]*#[ \t]*model_provider[ \t]*=/m.test(head)) {
-      return { error: "no commented model_provider line in config.toml to re-enable" };
-    }
-    newHead = head.replace(/^([ \t]*)#[ \t]*(model_provider[ \t]*=)/m, "$1$2");
-  }
-  const configText = newHead + text.slice(head.length);
+  const { active, commented, restorable } = providerLines(text);
+  if ((mode === "api") === !!active) return { mode, configText: text }; // already
+  const target = mode === "oauth" ? active! : restorable;
+  if (!target) return { error: "no commented model_provider line in config.toml to re-enable" };
+  const line = mode === "oauth"
+    ? target.line.replace(/^([ \t]*)/, "$1# ").replace(/\r?$/, end => (commented.length ? WAS_ACTIVE : "") + end)
+    : target.line.replace(WAS_ACTIVE, "").replace(/^([ \t]*)#[ \t]*/, "$1");
+  const configText = text.slice(0, target.start) + line + text.slice(target.start + target.line.length);
   await Bun.write(CONFIG_TOML, configText);
   return { mode, configText };
 }
