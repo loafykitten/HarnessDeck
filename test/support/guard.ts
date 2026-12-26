@@ -20,7 +20,8 @@ function inSandbox(): boolean {
 }
 
 if (!inSandbox()) {
-  const message = "Run the tests with `bun run test`, which sets up a throwaway HOME.";
-  console.error(`\n${message}\n`);
-  throw new Error(message);
+  // exit, not throw: Bun only throws for the first file to import a module that
+  // failed, and would run the rest
+  console.error("\nRun the tests with `bun run test`, which sets up a throwaway HOME.\n");
+  process.exit(1);
 }

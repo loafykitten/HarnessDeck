@@ -28,7 +28,9 @@ test.each(testFiles)("%s imports the guard before anything else", path => {
   expect(firstImport).toStartWith('import "../support/guard";');
 });
 
-/** `bun test` as someone might type it, from a folder with no bunfig.toml. */
+/** `bun test` as someone might type it, from a folder with no bunfig.toml.
+    Two files: Bun reports a module that failed to load only to whoever
+    imported it first, so the second is the one a mere `throw` would let in. */
 function bareBunTest(env: Record<string, string>) {
   const folder = join(outside, "plain", "parsing");
   mkdirSync(join(outside, "plain", "support"), { recursive: true });
@@ -36,15 +38,19 @@ function bareBunTest(env: Record<string, string>) {
   for (const name of ["guard.ts", "guard-marker.ts"]) {
     writeFileSync(join(outside, "plain", "support", name), readFileSync(join(REPO, "test", "support", name)));
   }
-  writeFileSync(join(folder, "x.test.ts"), `import "../support/guard";
-    import { test } from "bun:test";
-    import { writeFileSync } from "node:fs";
-    test("x", () => writeFileSync(${JSON.stringify(join(outside, "ran"))}, ""));`);
-  const result = Bun.spawnSync([process.execPath, "--no-env-file", "test", "x.test.ts"], { cwd: folder, env });
+  for (const file of ["a", "b"]) {
+    writeFileSync(join(folder, `${file}.test.ts`), `import "../support/guard";
+      import { test } from "bun:test";
+      import { writeFileSync } from "node:fs";
+      test("${file}", () => writeFileSync(${JSON.stringify(join(outside, `ran-${file}`))}, ""));`);
+  }
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", "test"], { cwd: folder, env });
   return { code: result.exitCode, output: result.stderr.toString() + result.stdout.toString() };
 }
 
-test("a test file refuses to run with an ordinary HOME, whatever the variables claim", () => {
+const ran = () => readdirSync(outside).filter(name => name.startsWith("ran-")).sort();
+
+test("test files refuse to run with an ordinary HOME, whatever the variables claim", () => {
   const home = join(outside, "ordinary-home");
   mkdirSync(home, { recursive: true });
   for (const env of <Record<string, string>[]>[
@@ -57,10 +63,10 @@ test("a test file refuses to run with an ordinary HOME, whatever the variables c
     expect(code).not.toBe(0);
     expect(output).toContain("bun run test");
   }
-  expect(readdirSync(outside)).not.toContain("ran");
-  // and does run inside one, so the refusals above are the guard's
+  expect(ran()).toEqual([]);
+  // and they do run inside one, so the refusals above are the guard's
   expect(bareBunTest(box.env).code).toBe(0);
-  expect(readdirSync(outside)).toContain("ran");
+  expect(ran()).toEqual(["ran-a", "ran-b"]);
 });
 
 test("the sandbox refuses to write outside itself", () => {
