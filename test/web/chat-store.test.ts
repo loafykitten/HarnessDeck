@@ -1,6 +1,6 @@
 /** The browser side of a chat: turning the server's event stream into the feed,
     across reconnects and restarts. */
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { ChatEvent, ChatSession } from "../../shared/chat";
 
 class FakeSocket {
@@ -44,6 +44,8 @@ beforeEach(() => {
   store.setActive(true);
   FakeSocket.last.onopen?.();
 });
+// otherwise a reconnect or suspend timer outlives the fake globals
+afterEach(() => store.dispose());
 
 const init = (backlog: ChatEvent[] = [], seq = backlog.at(-1)?.seq ?? 0, epoch = "boot-1") =>
   FakeSocket.last.receive({ type: "init", epoch, seq, backlog, session: { ...store.session } });
